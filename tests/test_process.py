@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import csv
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RAW_ROOT = ROOT / "data" / "raw"
+WORKFLOW = ROOT / "workflows" / "process_raw_inputs.sh"
+
+
+def read_tsv(path):
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle, delimiter="\t"))
+
+
+class ProcessRawInputsTest(unittest.TestCase):
+    def test_processes_wuxi_and_otava(self):
+        if not (RAW_ROOT / "wuxi" / "WuXi_Virtual_Library_Raw_Data").is_dir():
+            self.skipTest("Ignored WuXi raw data is not present")
+        if not (RAW_ROOT / "otava").is_dir():
+            self.skipTest("Ignored OTAVA raw data is not present")
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output_root = Path(temporary_directory) / "enumerations"
+            environment = os.environ.copy()
+            environment["PYTHON_BIN"] = sys.executable
+            command = [
+                str(WORKFLOW),
+                "--raw-root",
+                str(RAW_ROOT),
+                "--outdir",
+                str(output_root),
+            ]
+            subprocess.run(
+                command,
+                check=True,
+                capture_output=True,
+                text=True,
+                env=environment,
+            )
+
+            otava_config = output_root / "otava" / "YAT_R010_gapars.new"
+            self.assertTrue(otava_config.is_file())
+            self.assertIn("R1:\tYAT_R010\t", otava_config.read_text(encoding="utf-8"))
+            self.assertIn(
+                "r1:\treactants/Alk_ABC_code_2025_12_08.smi",
+                otava_config.read_text(encoding="utf-8"),
+            )
+            self.assertTrue(
+                (
+                    output_root
+                    / "otava"
+                    / "reactants"
+                    / "Alk_ABC_code_2025_12_08.smi"
+                ).is_file()
+            )
+            self.assertTrue((output_root / "wuxi" / "WXE0001_gapars.new").is_file())
+            self.assertTrue((output_root / "wuxi" / "WXE0074_gapars.new").is_file())
+
+            reactions = read_tsv(output_root / "reactions.tsv")
+            self.assertIn("YAT_R010", {row["reaction_id"] for row in reactions})
+            self.assertIn("WXRXN001", {row["reaction_id"] for row in reactions})
+
+            manifest = read_tsv(output_root / "manifest.tsv")
+            self.assertNotIn("source", manifest[0])
+            library_counts = {
+                library: sum(row["library"] == library for row in manifest)
+                for library in ("WXVL", "WXCD", "WXDL", "YAT")
+            }
+            self.assertEqual(
+                library_counts,
+                {"WXVL": 9, "WXCD": 11, "WXDL": 54, "YAT": 1},
+            )
+            otava_row = next(row for row in manifest if row["provider"] == "otava")
+            self.assertEqual(otava_row["enumeration_id"], "YAT_R010")
+            self.assertEqual(json.loads(otava_row["reaction_ids"]), [["YAT_R010"]])
+            for row in manifest:
+                reaction_sequences = json.loads(row["reaction_ids"])
+                self.assertTrue(reaction_sequences)
+                self.assertTrue(all(isinstance(sequence, list) for sequence in reaction_sequences))
+                self.assertEqual(
+                    len(reaction_sequences),
+                    len({tuple(sequence) for sequence in reaction_sequences}),
+                )
+            self.assertRegex(otava_row["enumeration_size"], r"^\d\.\de\+\d{2}$")
+
+            summary = read_tsv(output_root / "summary.tsv")
+            self.assertEqual(
+                list(summary[0]),
+                [
+                    "provider",
+                    "reaction_count",
+                    "enumeration_file_count",
+                    "total_possible_molecules",
+                ],
+            )
+            summary_by_provider = {row["provider"]: row for row in summary}
+            self.assertEqual(summary_by_provider["wuxi"]["reaction_count"], "29")
+            self.assertEqual(
+                summary_by_provider["wuxi"]["enumeration_file_count"], "74"
+            )
+            self.assertEqual(summary_by_provider["otava"]["reaction_count"], "1")
+            self.assertEqual(
+                summary_by_provider["otava"]["enumeration_file_count"], "1"
+            )
+            self.assertTrue(
+                all(
+                    row["total_possible_molecules"].count("e+") == 1
+                    for row in summary
+                )
+            )
+
+            registry_before = {
+                name: (output_root / name).read_bytes()
+                for name in ("manifest.tsv", "reactions.tsv", "summary.tsv")
+            }
+            subprocess.run(
+                command,
+                check=True,
+                capture_output=True,
+                text=True,
+                env=environment,
+            )
+            registry_after = {
+                name: (output_root / name).read_bytes()
+                for name in ("manifest.tsv", "reactions.tsv", "summary.tsv")
+            }
+            self.assertEqual(registry_before, registry_after)
+
+
+if __name__ == "__main__":
+    unittest.main()
