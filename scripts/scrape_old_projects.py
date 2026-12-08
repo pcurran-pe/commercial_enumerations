@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-DEFAULT_PROJECTS_ROOT = Path("/work/Projects")
+DEFAULT_SOURCE_DIR = Path("/work/Projects/MPro/4_LigDesign/ScaffoldReplacement")
 MOLFILE_PLACEHOLDER = "__INPUT_MOLFILE__"
 PATH_SUFFIXES = {".mol2", ".sdf", ".ph4", ".ph4s"}
 PARAMETER_LINE = re.compile(r"^(?P<prefix>\s*[^#:\n]+?\s*:\s*)(?P<value>.*?)(?P<newline>\r?\n?)$")
@@ -95,20 +95,19 @@ def inspect_pars(pars_path, project_id, ligdesign_dir):
     )
 
 
-def discover_systems(projects_root):
-    """Find docking parameter files below every 4_LigDesign directory."""
-    if not projects_root.is_dir():
-        raise ValueError(f"Projects root does not exist: {projects_root}")
+def discover_systems(source_dir):
+    """Find docking parameter files below one ScaffoldReplacement directory."""
+    if not source_dir.is_dir():
+        raise ValueError(f"Source directory does not exist: {source_dir}")
+
+    if source_dir.parent.name == "4_LigDesign":
+        project_id = source_dir.parent.parent.name
+    else:
+        project_id = source_dir.name
 
     systems = []
-    for project_dir in sorted(path for path in projects_root.iterdir() if path.is_dir()):
-        for ligdesign_dir in sorted(project_dir.rglob("4_LigDesign")):
-            if not ligdesign_dir.is_dir():
-                continue
-            for pars_path in sorted(ligdesign_dir.rglob("*.gold_docking.pars")):
-                systems.append(
-                    inspect_pars(pars_path, project_dir.name, ligdesign_dir)
-                )
+    for pars_path in sorted(source_dir.rglob("*.gold_docking.pars")):
+        systems.append(inspect_pars(pars_path, project_id, source_dir))
     return systems
 
 
@@ -175,10 +174,10 @@ def report_system(system, status):
         print(f"  MISSING\t{missing}")
 
 
-def scrape(projects_root, output_root, dry_run=False):
-    systems = discover_systems(projects_root)
+def scrape(source_dir, output_root, dry_run=False):
+    systems = discover_systems(source_dir)
     if not systems:
-        print(f"No docking systems found under {projects_root}")
+        print(f"No docking systems found under {source_dir}")
         return {"found": 0, "copied": 0, "skipped": 0}
 
     copied = 0
@@ -211,10 +210,10 @@ def scrape(projects_root, output_root, dry_run=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--projects-root",
+        "--source-dir",
         type=Path,
-        default=DEFAULT_PROJECTS_ROOT,
-        help=f"Projects directory (default: {DEFAULT_PROJECTS_ROOT})",
+        default=DEFAULT_SOURCE_DIR,
+        help=f"Directory to search (default: {DEFAULT_SOURCE_DIR})",
     )
     parser.add_argument(
         "--outdir",
@@ -231,7 +230,7 @@ def main():
 
     try:
         scrape(
-            args.projects_root.resolve(),
+            args.source_dir.resolve(),
             args.outdir.resolve(),
             dry_run=args.dry_run,
         )

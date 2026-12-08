@@ -21,7 +21,8 @@ SPEC.loader.exec_module(scraper)
 class ScrapeOldProjectsTest(unittest.TestCase):
     def make_project(self, root):
         project = root / "PROJECT_1"
-        run = project / "target" / "4_LigDesign" / "old_run"
+        source = project / "4_LigDesign" / "ScaffoldReplacement"
+        run = source / "old_run"
         run.mkdir(parents=True)
         (run / "protein.mol2").write_text("protein\n", encoding="utf-8")
         reference = project / "reference.sdf"
@@ -37,19 +38,19 @@ class ScrapeOldProjectsTest(unittest.TestCase):
             "runs: 10\n",
             encoding="utf-8",
         )
-        return pars
+        return source, pars
 
     def test_dry_run_only_reports(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)
             projects = directory / "Projects"
             projects.mkdir()
-            self.make_project(projects)
+            source, _ = self.make_project(projects)
             output = directory / "validation_set"
             messages = StringIO()
 
             with redirect_stdout(messages):
-                result = scraper.scrape(projects, output, dry_run=True)
+                result = scraper.scrape(source, output, dry_run=True)
 
             self.assertEqual(result, {"found": 1, "copied": 0, "skipped": 0})
             self.assertIn("FOUND\tPROJECT_1", messages.getvalue())
@@ -60,10 +61,10 @@ class ScrapeOldProjectsTest(unittest.TestCase):
             directory = Path(temporary_directory)
             projects = directory / "Projects"
             projects.mkdir()
-            self.make_project(projects)
+            source, _ = self.make_project(projects)
             output = directory / "validation_set"
 
-            result = scraper.scrape(projects, output)
+            result = scraper.scrape(source, output)
 
             self.assertEqual(result, {"found": 1, "copied": 1, "skipped": 0})
             copied_pars = output / "PROJECT_1" / "dockruns" / "target.gold_docking.pars"
@@ -81,12 +82,12 @@ class ScrapeOldProjectsTest(unittest.TestCase):
             directory = Path(temporary_directory)
             projects = directory / "Projects"
             projects.mkdir()
-            pars = self.make_project(projects)
+            source, pars = self.make_project(projects)
             with pars.open("a", encoding="utf-8") as handle:
                 handle.write("constraint: missing.ph4s\n")
             output = directory / "validation_set"
 
-            result = scraper.scrape(projects, output)
+            result = scraper.scrape(source, output)
 
             self.assertEqual(result, {"found": 1, "copied": 0, "skipped": 1})
             self.assertFalse((output / "PROJECT_1").exists())
