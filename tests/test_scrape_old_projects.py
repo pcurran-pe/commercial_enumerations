@@ -31,7 +31,8 @@ class ScrapeOldProjectsTest(unittest.TestCase):
         settings.write_text("settings\n", encoding="utf-8")
         pars = run / "target.gold_docking.pars"
         pars.write_text(
-            "molfile: old_molecules.sdf\n"
+            "> molfile:\t../inputs/HQZQYNGTDKIZNR-UHFFFAOYSA-N.scafrep.3D.sdf\n"
+            "old_ligand: ../inputs/HQZQYNGTDKIZNR-UHFFFAOYSA-N.scafrep.3D.sdf\n"
             "protein: protein.mol2\n"
             f"reference: {reference}\n"
             "settings: settings.dat\n"
@@ -69,13 +70,21 @@ class ScrapeOldProjectsTest(unittest.TestCase):
             self.assertEqual(result, {"found": 1, "copied": 1, "skipped": 0})
             copied_pars = output / "PROJECT_1" / "dockruns" / "target.gold_docking.pars"
             copied_text = copied_pars.read_text(encoding="utf-8")
-            self.assertIn("molfile: __INPUT_MOLFILE__", copied_text)
+            self.assertIn("> molfile:\t__INPUT_MOLFILE__", copied_text)
             self.assertIn("protein: ../inputs/protein.mol2", copied_text)
             self.assertIn("reference: ../inputs/reference.sdf", copied_text)
             self.assertIn("settings: ../inputs/settings.dat", copied_text)
             self.assertTrue((output / "PROJECT_1" / "inputs" / "protein.mol2").is_file())
             self.assertTrue((output / "PROJECT_1" / "inputs" / "reference.sdf").is_file())
             self.assertTrue((output / "PROJECT_1" / "inputs" / "settings.dat").is_file())
+            self.assertFalse(
+                (
+                    output
+                    / "PROJECT_1"
+                    / "inputs"
+                    / "HQZQYNGTDKIZNR-UHFFFAOYSA-N.scafrep.3D.sdf"
+                ).exists()
+            )
 
     def test_missing_input_skips_whole_pars(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

@@ -65,13 +65,26 @@ def looks_like_path(path_text, resolved_path):
 
 
 def parameter_key(prefix):
-    return prefix.split(":", 1)[0].strip().lower()
+    key = prefix.split(":", 1)[0].strip()
+    return key.lstrip(">- ").strip().lower()
 
 
 def inspect_pars(pars_path, project_id, ligdesign_dir):
     inputs = []
     missing = []
-    for line in pars_path.read_text(encoding="utf-8").splitlines(keepends=True):
+    lines = pars_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    molfiles = set()
+    for line in lines:
+        match = PARAMETER_LINE.match(line)
+        if not match or parameter_key(match.group("prefix")) != "molfile":
+            continue
+        for path_text in split_path_values(match.group("value")):
+            source = Path(path_text).expanduser()
+            if not source.is_absolute():
+                source = pars_path.parent / source
+            molfiles.add(source.resolve())
+
+    for line in lines:
         match = PARAMETER_LINE.match(line)
         if not match or parameter_key(match.group("prefix")) == "molfile":
             continue
@@ -81,6 +94,8 @@ def inspect_pars(pars_path, project_id, ligdesign_dir):
                 source = pars_path.parent / source
             source = source.resolve()
             if not looks_like_path(path_text, source):
+                continue
+            if source in molfiles:
                 continue
             inputs.append(InputReference(path_text, source))
             if not source.is_file():
