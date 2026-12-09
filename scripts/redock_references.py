@@ -5,6 +5,7 @@ import argparse
 import ast
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -110,6 +111,14 @@ def run_name(pars_path):
     return pars_path.name[: -len(suffix)] if pars_path.name.endswith(suffix) else pars_path.stem
 
 
+def option_value(command, option):
+    return command[command.index(option) + 1]
+
+
+def set_option(command, option, value):
+    command[command.index(option) + 1] = str(value)
+
+
 def redock(validation_dir, executable="vsGOLD.py", cores=None, dry_run=False):
     pars_files = sorted(validation_dir.glob("*/dockruns/*.gold_docking.pars"))
     if not pars_files:
@@ -134,8 +143,13 @@ def redock(validation_dir, executable="vsGOLD.py", cores=None, dry_run=False):
             print(f"SKIP\t{pars_path}\tmissing input(s): {', '.join(map(str, missing))}")
             continue
 
+        ligand = Path(option_value(command, "-l"))
+        staged_ligand = output_dir / f"{run_name(pars_path)}.3D.sdf"
+        set_option(command, "-M", staged_ligand)
+
         print(f"RUN\t{pars_path}")
         print(f"  CWD\t{output_dir}")
+        print(f"  MOLFILE\t{ligand} -> {staged_ligand}")
         print(f"  CMD\t{shlex.join(command)}")
         if dry_run:
             continue
@@ -145,6 +159,7 @@ def redock(validation_dir, executable="vsGOLD.py", cores=None, dry_run=False):
             print(f"FAIL\t{pars_path}\toutput directory is not empty")
             continue
         output_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ligand, staged_ligand)
         result = subprocess.run(command, cwd=output_dir, check=False)
         if result.returncode:
             failed += 1

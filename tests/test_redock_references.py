@@ -49,6 +49,14 @@ class RedockReferencesTest(unittest.TestCase):
             self.assertIn("-m", command)
             self.assertNotIn("__INPUT_MOLFILE__", command)
 
+    def test_command_option_can_be_replaced_with_staged_ligand(self):
+        command = ["vsGOLD.py", "-l", "/inputs/ref.sdf", "-M", "/inputs/ref.sdf"]
+
+        redock.set_option(command, "-M", "/output/run.3D.sdf")
+
+        self.assertEqual(redock.option_value(command, "-l"), "/inputs/ref.sdf")
+        self.assertEqual(redock.option_value(command, "-M"), "/output/run.3D.sdf")
+
 
 if __name__ == "__main__":
     unittest.main()
