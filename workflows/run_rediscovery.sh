@@ -37,6 +37,7 @@ role_top_k="${ROLE_TOP_K:-1000}"
 max_combinations="${MAX_COMBINATIONS:-100000}"
 proxy_pool="${PROXY_POOL:-100000}"
 top_products="${TOP_PRODUCTS:-100}"
+log_level="${LOG_LEVEL:-INFO}"
 arthor_dir="${ARTHOR_DIR:-/opt/nextmove/arthor}"
 arthor_jobs="${ARTHOR_JOBS:-8}"
 chemsailor_model="${CHEMSAILOR_MODEL:-/opt/pharmenable/Models/ChemSpace.hdf5}"
@@ -49,7 +50,8 @@ echo "Preparing exhaustive synthon features in $output_dir"
     --workers "$workers" \
     --production-path "$production_path" \
     --arthor-dir "$arthor_dir" \
-    --arthor-jobs "$arthor_jobs"
+    --arthor-jobs "$arthor_jobs" \
+    --log-level "$log_level"
 
 echo "Running diazepam rediscovery benchmark"
 "$python_bin" "$repo_root/dev/rediscovery/test_rediscovery.py" \

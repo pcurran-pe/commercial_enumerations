@@ -5,6 +5,7 @@ import argparse
 import csv
 import hashlib
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -26,6 +27,7 @@ wuxi_converter.Chem = Chem
 wuxi_converter.AllChem = AllChem
 
 
+LOG = logging.getLogger("prepare_rediscovery")
 ROLE_COLUMNS = (
     "sequence", "role", "row_index", "code", "smiles", "synthon",
     "feature_index", "reactant_file",
@@ -62,6 +64,13 @@ def read_reactants(path):
         if not code_fields:
             raise ValueError("%s: missing code, catalog_id or ID column" % path)
         synthon_field = fields.get("smiles_synthon")
+        LOG.info(
+            "Reading %s: smiles=%s code_priority=%s supplied_synthon=%s",
+            path,
+            fields["smiles"],
+            ",".join(code_fields),
+            synthon_field or "no",
+        )
         rows = []
         for line_number, row in enumerate(reader, 2):
             smiles = (row[fields["smiles"]] or "").strip()
@@ -82,6 +91,7 @@ def read_reactants(path):
             })
     if not rows:
         raise ValueError("No reactants found in %s" % path)
+    LOG.info("Read %d reactants from %s", len(rows), path)
     return rows
 
 
@@ -96,11 +106,21 @@ def first_role_use(sequence, role):
 def infer_role_synthons(rows, sequence, role, path):
     """Return reaction-specific synthons, retaining supplied synthons verbatim."""
     if all(row["SMILES_synthon"] for row in rows):
+        LOG.info(
+            "%s %s: using %d supplied synthons from %s",
+            sequence["name"], role, len(rows), path,
+        )
         return rows
 
     reaction_name, reaction, position = first_role_use(sequence, role)
     smarts = AllChem.ReactionToSmarts(reaction)
     source = "%s %s/%s" % (path, sequence["name"], reaction_name)
+    LOG.info(
+        "%s %s: inferring synthons from reaction=%r reactant_position=%d "
+        "source_rows=%d file=%s",
+        sequence["name"], role, reaction_name, position + 1, len(rows), path,
+    )
+    LOG.debug("%s %s reaction SMARTS: %s", sequence["name"], role, smarts)
     try:
         prepared = wuxi_converter.prepare_synthon_reaction(
             smarts, position, source
@@ -109,9 +129,19 @@ def infer_role_synthons(rows, sequence, role, path):
         if "No product attachment found" not in str(exc):
             raise
         prepared = None
+        LOG.info(
+            "%s %s: reaction has no intermolecular product attachment; "
+            "using canonical parent structures",
+            sequence["name"], role,
+        )
 
     inferred = []
-    for row in rows:
+    for row_number, row in enumerate(rows, 1):
+        if row_number == 1 or row_number % 10000 == 0:
+            LOG.info(
+                "%s %s: processing reactant %d/%d",
+                sequence["name"], role, row_number, len(rows),
+            )
         if row["SMILES_synthon"]:
             synthons = [row["SMILES_synthon"]]
         else:
@@ -123,13 +153,36 @@ def infer_role_synthons(rows, sequence, role, path):
             if prepared is None:
                 synthons = [Chem.MolToSmiles(molecule, canonical=True)]
             else:
-                synthons = wuxi_converter.reactant_synthons(
-                    molecule,
-                    prepared,
-                    "%s:%d (%s)" % (path, row["source_line"], row["code"]),
-                )
+                try:
+                    synthons = wuxi_converter.reactant_synthons(
+                        molecule,
+                        prepared,
+                        "%s:%d (%s)" %
+                        (path, row["source_line"], row["code"]),
+                    )
+                except ValueError as exc:
+                    LOG.error(
+                        "Synthon inference failed: sequence=%s reaction=%r "
+                        "role=%s reactant_position=%d file=%s line=%d code=%s",
+                        sequence["name"], reaction_name, role, position + 1,
+                        path, row["source_line"], row["code"],
+                    )
+                    LOG.error("Reactant SMILES: %s", row["SMILES"])
+                    LOG.error("Reaction SMARTS: %s", smarts)
+                    LOG.error("RDKit/converter error: %s", exc)
+                    raise ValueError(
+                        "Synthon inference failed for %s %s reaction=%r "
+                        "position=%d at %s:%d code=%s: %s" % (
+                            sequence["name"], role, reaction_name, position + 1,
+                            path, row["source_line"], row["code"], exc,
+                        )
+                    ) from exc
         for synthon in synthons:
             inferred.append({**row, "SMILES_synthon": synthon})
+    LOG.info(
+        "%s %s: generated %d synthons from %d reactants",
+        sequence["name"], role, len(inferred), len(rows),
+    )
     return inferred
 
 
@@ -140,7 +193,13 @@ def prepare(config_path, outdir, workers=None, gen_cs_command="genCSfeats.py",
     config_path = Path(config_path).resolve()
     outdir = Path(outdir).resolve()
     outdir.mkdir(parents=True, exist_ok=True)
+    LOG.info("Preparing GApars: %s", config_path)
+    LOG.info("Preparation output: %s", outdir)
     reactant_files, _, sequences = enumeration.parse_config(config_path)
+    LOG.info(
+        "Parsed %d reaction sequences and %d reactant labels",
+        len(sequences), len(reactant_files),
+    )
 
     role_rows = []
     feature_indices = {}
@@ -148,6 +207,7 @@ def prepare(config_path, outdir, workers=None, gen_cs_command="genCSfeats.py",
     sequence_summary = []
     for sequence in sequences:
         roles = sequence_roles(sequence)
+        LOG.info("%s: preparing roles %s", sequence["name"], ",".join(roles))
         size = 1
         for role in roles:
             path = reactant_files.get(role)
@@ -176,6 +236,10 @@ def prepare(config_path, outdir, workers=None, gen_cs_command="genCSfeats.py",
             "roles": roles,
             "combination_count": size,
         })
+        LOG.info(
+            "%s: prepared %d roles; candidate combinations=%d",
+            sequence["name"], len(roles), size,
+        )
 
     roles_path = outdir / "roles.tsv"
     with roles_path.open("w", encoding="utf-8", newline="") as handle:
@@ -211,8 +275,15 @@ def prepare(config_path, outdir, workers=None, gen_cs_command="genCSfeats.py",
     metadata_path.write_text(
         json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
+    LOG.info("Wrote role mapping: %s", roles_path)
+    LOG.info("Wrote unique synthon mapping: %s", reactants_path)
+    LOG.info("Wrote preparation metadata: %s", metadata_path)
 
     if not skip_features:
+        LOG.info(
+            "Generating ChemSailor, SYBYL and Arthor features for %d unique synthons",
+            len(feature_indices),
+        )
         features.build_features(
             reactants_path,
             outdir / "features",
@@ -222,6 +293,9 @@ def prepare(config_path, outdir, workers=None, gen_cs_command="genCSfeats.py",
             arthor_dir=arthor_dir,
             arthor_jobs=arthor_jobs,
         )
+        LOG.info("Feature generation complete: %s", outdir / "features")
+    else:
+        LOG.info("Feature generation skipped")
     print("sequences=%d" % len(sequence_summary))
     print("role_rows=%d" % len(role_rows))
     print("unique_synthons=%d" % len(feature_indices))
@@ -240,7 +314,16 @@ def main():
     parser.add_argument("--arthor-jobs", type=int, default=8)
     parser.add_argument("--skip-features", action="store_true",
                         help="Write mappings without server feature generation")
+    parser.add_argument(
+        "--log-level",
+        choices=("DEBUG", "INFO", "WARNING", "ERROR"),
+        default="INFO",
+    )
     args = parser.parse_args()
+    logging.basicConfig(
+        level=getattr(logging, args.log_level),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     try:
         prepare(
             args.ga_pars, args.outdir, args.workers, args.gen_cs_command,
