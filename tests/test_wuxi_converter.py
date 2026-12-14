@@ -28,6 +28,105 @@ def read_tsv(path):
 
 
 class WuxiConverterTest(unittest.TestCase):
+    def test_writes_reactant_index_with_enumeration_lists(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output_dir = Path(temporary_directory) / "wuxi"
+            reactants_dir = output_dir / "reactants"
+            reactants_dir.mkdir(parents=True)
+            reactant_path = reactants_dir / "WXVL_AK.smi"
+            reactant_path.write_text(
+                "smiles\tinchikey\twxid\tlnid\n"
+                "CN.Cl\tkey1\tWX001\tLN001\n",
+                encoding="utf-8",
+            )
+            acid_path = reactants_dir / "WXVL_SA.smi"
+            acid_path.write_text(
+                "smiles\tinchikey\twxid\tlnid\n"
+                "CC(=O)O\tkey2\tWX002\tLN002\n",
+                encoding="utf-8",
+            )
+            config = (
+                "# Reactant\n"
+                "r1:\treactants/WXVL_AK.smi\n"
+                "r2:\treactants/WXVL_SA.smi\n\n"
+                "# Fixed\n\n"
+                "# Reaction Sequence 1\n"
+                "R1:\tWXRXN001\t[N:5].[O:2]=[C:1]([OH])[*:3]>>"
+                "[O:2]=[C:1]([N:5])[*:3]\tr1+r2:p1\n"
+            )
+            (output_dir / "WXE0001_gapars.new").write_text(config, encoding="utf-8")
+            (output_dir / "WXE0002_gapars.new").write_text(config, encoding="utf-8")
+
+            index_path = wuxi_convert.write_reactant_index(output_dir)
+            rows = read_tsv(index_path)
+
+            self.assertEqual(
+                list(rows[0]),
+                [
+                    "smiles",
+                    "synthon",
+                    "feature_index",
+                    "reactant_id",
+                    "reactant_file",
+                    "enumeration",
+                    "reaction_id",
+                    "reactant_position",
+                    "core",
+                ],
+            )
+            self.assertEqual(len(rows), 2)
+            self.assertEqual({row["feature_index"] for row in rows}, {"0", "1"})
+            self.assertEqual(rows[0]["reactant_file"], "reactants/WXVL_AK.smi")
+            self.assertEqual(rows[0]["smiles"], "CN")
+            self.assertEqual(rows[0]["synthon"], "CN[*:1]")
+            self.assertEqual(
+                json.loads(rows[0]["enumeration"]), ["WXE0001", "WXE0002"]
+            )
+            self.assertEqual(rows[0]["reaction_id"], "WXRXN001")
+            self.assertEqual(rows[0]["reactant_position"], "0")
+            self.assertEqual(rows[0]["core"], "False")
+
+    def test_synthon_applies_product_bond_order_changes(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output_dir = Path(temporary_directory) / "wuxi"
+            reactants_dir = output_dir / "reactants"
+            reactants_dir.mkdir(parents=True)
+            (reactants_dir / "WXVL_YL.smi").write_text(
+                "smiles\tinchikey\twxid\tlnid\n"
+                "CN=C=S\tkey1\tWX001\tLN001\n",
+                encoding="utf-8",
+            )
+            (reactants_dir / "WXVL_AK.smi").write_text(
+                "smiles\tinchikey\twxid\tlnid\n"
+                "CN\tkey2\tWX002\tLN002\n",
+                encoding="utf-8",
+            )
+            config = (
+                "# Reactant\n"
+                "r1:\treactants/WXVL_YL.smi\n"
+                "r2:\treactants/WXVL_AK.smi\n\n"
+                "# Fixed\n\n"
+                "# Reaction Sequence 1\n"
+                "R1:\tWXRXN004\t[N:1]=[C:2]=[S:3].[N:5]>>"
+                "[N:1][C:2](=[S:3])[N:5]\tr1+r2:p1\n"
+            )
+            (output_dir / "WXE0001_gapars.new").write_text(config, encoding="utf-8")
+
+            rows = read_tsv(wuxi_convert.write_reactant_index(output_dir))
+            yl_row = next(row for row in rows if row["reactant_id"] == "WX001")
+            synthon = wuxi_convert.Chem.MolFromSmiles(yl_row["synthon"])
+            attachment = next(atom for atom in synthon.GetAtoms() if atom.GetAtomicNum() == 0)
+            centre = attachment.GetNeighbors()[0]
+            nitrogen = next(
+                atom
+                for atom in centre.GetNeighbors()
+                if atom.GetAtomicNum() == 7
+            )
+            self.assertEqual(
+                synthon.GetBondBetweenAtoms(centre.GetIdx(), nitrogen.GetIdx()).GetBondType(),
+                wuxi_convert.Chem.BondType.SINGLE,
+            )
+
     def test_provider_reaction_prefixes(self):
         self.assertEqual(
             wuxi_convert.REACTION_ID_PREFIXES,

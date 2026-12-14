@@ -6,11 +6,13 @@ import csv
 import itertools
 import json
 import logging
-import math
+import operator
+from functools import reduce
 from pathlib import Path
 
 from utils import (
     MANIFEST_COLUMNS,
+    REACTANT_INDEX_COLUMNS,
     REACTION_ID_PREFIXES,
     REACTION_COLUMNS,
     ConversionError,
@@ -26,6 +28,14 @@ from utils import (
 LOG = logging.getLogger("wuxi_converter")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PART_LIBRARIES = {2: "WXCD", 3: "WXDL"}
+SYNTHON_SMARTS_OVERRIDES = {
+    "[NH:1][NH2:2].[C:3][C:4](=O)[C:5]>>[C:3][C:4](=N[NH])[C:5]":
+        "[NH:1][NH2:2].[C:3][C:4](=O)[C:5]>>[C:3][C:4](=[N:2][NH:1])[C:5]",
+}
+
+
+def product(values):
+    return reduce(operator.mul, values, 1)
 
 
 def id_number(identifier, prefix):
@@ -43,6 +53,332 @@ def ordered_unique(values):
         if value not in result:
             result.append(value)
     return result
+
+
+def config_reactant_files(config_path):
+    paths = []
+    with Path(config_path).open(encoding="utf-8") as handle:
+        for line_number, raw_line in enumerate(handle, 1):
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            label = fields[0].rstrip(":")
+            if not (label.startswith("r") and label[1:].isdigit()):
+                continue
+            if len(fields) != 2:
+                raise ConversionError(
+                    f"{config_path}:{line_number}: invalid reactant line"
+                )
+            path = (Path(config_path).parent / fields[1]).resolve()
+            if path not in paths:
+                paths.append(path)
+    return paths
+
+
+def config_reactant_uses(config_path):
+    """Return reaction-specific uses of each variable reactant file."""
+    config_path = Path(config_path)
+    labels = {}
+    uses = []
+    with config_path.open(encoding="utf-8") as handle:
+        for line_number, raw_line in enumerate(handle, 1):
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            label = fields[0].rstrip(":")
+            if label.startswith("r") and label[1:].isdigit():
+                if len(fields) != 2:
+                    raise ConversionError(
+                        f"{config_path}:{line_number}: invalid reactant line"
+                    )
+                labels[label] = (config_path.parent / fields[1]).resolve()
+            elif label.startswith("R") and label[1:].isdigit():
+                if len(fields) != 4:
+                    raise ConversionError(
+                        f"{config_path}:{line_number}: invalid reaction line"
+                    )
+                reaction_id = fields[1]
+                reaction_smarts = fields[2]
+                roles = fields[3].split(":", 1)[0].split("+")
+                for position, role in enumerate(roles):
+                    if role in labels:
+                        uses.append(
+                            (labels[role], reaction_id, reaction_smarts, position)
+                        )
+    return uses
+
+
+def collect_reactant_uses(output_root):
+    uses = {}
+    for config_path in sorted(Path(output_root).glob("WXE*_gapars.new")):
+        enumeration_id = config_path.name.split("_gapars", 1)[0]
+        for reactant_path, reaction_id, smarts, position in config_reactant_uses(
+            config_path
+        ):
+            key = (reaction_id, smarts, position)
+            uses.setdefault(reactant_path, {}).setdefault(key, set()).add(
+                enumeration_id
+            )
+    return uses
+
+
+def standardize_parent(
+    molecule, standardizer, metal_disconnector, reactant_template=None
+):
+    """Standardize and select the salt fragment matching the reaction role."""
+    standardized = standardizer.standardize_mol(molecule)
+    standardized = metal_disconnector.Disconnect(standardized)
+    Chem.SanitizeMol(standardized)
+    fragments = Chem.GetMolFrags(standardized, asMols=True, sanitizeFrags=True)
+    matching = (
+        [fragment for fragment in fragments if fragment.HasSubstructMatch(reactant_template)]
+        if reactant_template is not None
+        else []
+    )
+    if matching:
+        parent = max(matching, key=lambda fragment: fragment.GetNumHeavyAtoms())
+    elif len(fragments) > 1:
+        parent, _ = standardizer.get_parent_mol(
+            standardized, neutralize=False, check_exclusion=False
+        )
+    else:
+        parent = standardized
+    Chem.SanitizeMol(parent)
+    return parent
+
+
+def prepare_synthon_reaction(smarts, position, source):
+    smarts = SYNTHON_SMARTS_OVERRIDES.get(smarts, smarts)
+    reaction = AllChem.ReactionFromSmarts(smarts)
+    if reaction is None or position >= reaction.GetNumReactantTemplates():
+        raise ConversionError(f"Invalid reactant position for {source}")
+
+    owners = {}
+    for template_position in range(reaction.GetNumReactantTemplates()):
+        template = reaction.GetReactantTemplate(template_position)
+        for atom in template.GetAtoms():
+            atom_map = atom.GetAtomMapNum()
+            if atom_map:
+                owners[atom_map] = template_position
+
+    product_maps = {
+        atom.GetAtomMapNum()
+        for product_number in range(reaction.GetNumProductTemplates())
+        for atom in reaction.GetProductTemplate(product_number).GetAtoms()
+        if atom.GetAtomMapNum()
+    }
+    template = reaction.GetReactantTemplate(position)
+    mapped_template_atoms = {
+        atom.GetAtomMapNum(): atom.GetIdx()
+        for atom in template.GetAtoms()
+        if atom.GetAtomMapNum() in product_maps
+    }
+    leaving_atoms = tuple(
+        atom.GetIdx()
+        for atom in template.GetAtoms()
+        if atom.GetAtomMapNum() not in product_maps
+    )
+
+    attachments = set()
+    product_bonds = {}
+    for product_number in range(reaction.GetNumProductTemplates()):
+        product = reaction.GetProductTemplate(product_number)
+        for bond in product.GetBonds():
+            first_map = bond.GetBeginAtom().GetAtomMapNum()
+            second_map = bond.GetEndAtom().GetAtomMapNum()
+            if first_map and second_map:
+                product_bonds[tuple(sorted((first_map, second_map)))] = bond.GetBondType()
+            if first_map in mapped_template_atoms and owners.get(second_map) != position:
+                attachments.add((mapped_template_atoms[first_map], str(bond.GetBondType())))
+            if second_map in mapped_template_atoms and owners.get(first_map) != position:
+                attachments.add((mapped_template_atoms[second_map], str(bond.GetBondType())))
+
+    if not attachments:
+        raise ConversionError(f"No product attachment found for {source}")
+    bond_types = {
+        "SINGLE": Chem.BondType.SINGLE,
+        "DOUBLE": Chem.BondType.DOUBLE,
+        "TRIPLE": Chem.BondType.TRIPLE,
+        "AROMATIC": Chem.BondType.AROMATIC,
+    }
+    bond_changes = []
+    for bond in template.GetBonds():
+        first_map = bond.GetBeginAtom().GetAtomMapNum()
+        second_map = bond.GetEndAtom().GetAtomMapNum()
+        product_type = product_bonds.get(tuple(sorted((first_map, second_map))))
+        if product_type is not None and product_type != bond.GetBondType():
+            bond_changes.append(
+                (bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(), product_type)
+            )
+    return {
+        "reaction": reaction,
+        "template": template,
+        "leaving_atoms": leaving_atoms,
+        "attachments": tuple(
+            (atom_index, bond_types[bond_type])
+            for atom_index, bond_type in sorted(attachments)
+        ),
+        "bond_changes": tuple(bond_changes),
+    }
+
+
+def reactant_synthons(molecule, prepared, source):
+    matches = molecule.GetSubstructMatches(prepared["template"], uniquify=True)
+    if not matches:
+        raise ConversionError(f"Reactant does not match its reaction role: {source}")
+
+    synthons = set()
+    for match in matches:
+        editable = Chem.RWMol(molecule)
+        for first_template_atom, second_template_atom, bond_type in prepared[
+            "bond_changes"
+        ]:
+            bond = editable.GetBondBetweenAtoms(
+                match[first_template_atom], match[second_template_atom]
+            )
+            if bond is not None:
+                bond.SetBondType(bond_type)
+        for attachment_number, (template_atom, bond_type) in enumerate(
+            prepared["attachments"], 1
+        ):
+            attachment_atom = editable.GetAtomWithIdx(match[template_atom])
+            if attachment_atom.GetNumExplicitHs():
+                attachment_atom.SetNumExplicitHs(
+                    attachment_atom.GetNumExplicitHs() - 1
+                )
+            dummy = Chem.Atom(0)
+            dummy.SetAtomMapNum(attachment_number)
+            dummy_index = editable.AddAtom(dummy)
+            editable.AddBond(match[template_atom], dummy_index, bond_type)
+        for atom_index in sorted(
+            (match[index] for index in prepared["leaving_atoms"]), reverse=True
+        ):
+            editable.RemoveAtom(atom_index)
+        synthon = editable.GetMol()
+        try:
+            Chem.SanitizeMol(synthon)
+        except ValueError as exc:
+            raise ConversionError(f"Could not sanitise synthon for {source}") from exc
+        synthons.add(Chem.MolToSmiles(synthon, canonical=True))
+    return sorted(synthons)
+
+
+def write_reactant_index(output_root):
+    """Write standardized reactants and their reaction-specific synthons."""
+    global Chem, AllChem
+    try:
+        from chembl_structure_pipeline import standardizer
+        from rdkit import Chem
+        from rdkit.Chem import AllChem
+        from rdkit.Chem.MolStandardize import rdMolStandardize
+    except ImportError as exc:
+        raise ConversionError(
+            "WuXi synthon generation requires RDKit and chembl_structure_pipeline; "
+            "run processing in my_rdkit_env"
+        ) from exc
+
+    output_root = Path(output_root).resolve()
+    metal_disconnector = rdMolStandardize.MetalDisconnector()
+    uses_by_file = collect_reactant_uses(output_root)
+
+    if not uses_by_file:
+        raise ConversionError(f"No WuXi enumeration files found in {output_root}")
+
+    rows = []
+    reaction_cache = {}
+    molecule_cache = {}
+    for reactant_path in sorted(uses_by_file):
+        if not reactant_path.is_file():
+            raise ConversionError(f"Reactant file was not found: {reactant_path}")
+        try:
+            relative_path = reactant_path.relative_to(output_root).as_posix()
+        except ValueError as exc:
+            raise ConversionError(
+                f"Reactant file is outside the WuXi output directory: {reactant_path}"
+            ) from exc
+
+        library = reactant_path.name.split("_", 1)[0]
+        if library not in {"WXVL", "WXCD", "WXDL"}:
+            raise ConversionError(
+                f"Could not identify WuXi library from reactant file: {reactant_path}"
+            )
+        is_core = str(library in {"WXCD", "WXDL"})
+
+        with reactant_path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            fields = set(reader.fieldnames or ())
+            if not {"smiles", "wxid"}.issubset(fields):
+                raise ConversionError(
+                    f"Expected smiles and wxid columns in {reactant_path}"
+                )
+            for line_number, row in enumerate(reader, 2):
+                input_smiles = row["smiles"].strip()
+                reactant_id = row["wxid"].strip()
+                if not input_smiles or not reactant_id:
+                    raise ConversionError(
+                        f"{reactant_path}:{line_number}: blank smiles or wxid"
+                    )
+                input_molecule = Chem.MolFromSmiles(input_smiles)
+                if input_molecule is None:
+                    raise ConversionError(
+                        f"{reactant_path}:{line_number}: invalid SMILES"
+                    )
+                for use, enumeration_set in sorted(uses_by_file[reactant_path].items()):
+                    reaction_id, smarts, position = use
+                    if use not in reaction_cache:
+                        reaction_cache[use] = prepare_synthon_reaction(
+                            smarts, position, f"{reaction_id} reactant {position}"
+                        )
+                    cache_key = (input_smiles, use)
+                    cached = molecule_cache.get(cache_key)
+                    if cached is None:
+                        molecule = standardize_parent(
+                            input_molecule,
+                            standardizer,
+                            metal_disconnector,
+                            reaction_cache[use]["template"],
+                        )
+                        smiles = Chem.MolToSmiles(molecule, canonical=True)
+                        molecule_cache[cache_key] = (smiles, molecule)
+                    else:
+                        smiles, molecule = cached
+                    source = f"{reactant_path}:{line_number} ({reaction_id}, role {position})"
+                    for synthon in reactant_synthons(
+                        molecule, reaction_cache[use], source
+                    ):
+                        rows.append(
+                            {
+                                "smiles": smiles,
+                                "synthon": synthon,
+                                "reactant_id": reactant_id,
+                                "reactant_file": relative_path,
+                                "enumeration": json.dumps(
+                                    sorted(enumeration_set), separators=(",", ":")
+                                ),
+                                "reaction_id": reaction_id,
+                                "reactant_position": str(position),
+                                "core": is_core,
+                            }
+                        )
+
+    feature_indices = {}
+    for row in rows:
+        synthon = row["synthon"]
+        if synthon not in feature_indices:
+            feature_indices[synthon] = len(feature_indices)
+        row["feature_index"] = str(feature_indices[synthon])
+
+    index_path = output_root / "reactants.tsv"
+    write_tsv(index_path, REACTANT_INDEX_COLUMNS, rows)
+    LOG.info(
+        "Wrote %d reaction-specific synthon rows (%d unique features) from %d reactant files",
+        len(rows),
+        len(feature_indices),
+        len(uses_by_file),
+    )
+    return index_path
 
 
 def validate_reaction_smarts(smarts, source):
@@ -277,7 +613,7 @@ def part1_enumeration_size(group, reactant_sizes):
     total = 0
     for row in group["rows"]:
         unique_ids = ordered_unique((row["bb1"], row["bb2"]))
-        total += math.prod(reactant_sizes[bbid] for bbid in unique_ids)
+        total += product(reactant_sizes[bbid] for bbid in unique_ids)
     return total
 
 

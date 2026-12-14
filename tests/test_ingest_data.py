@@ -20,12 +20,14 @@ def read_tsv(path):
         return list(csv.DictReader(handle, delimiter="\t"))
 
 
-class ProcessRawInputsTest(unittest.TestCase):
-    def test_processes_wuxi_and_otava(self):
+class IngestDataTest(unittest.TestCase):
+    def test_ingests_all_raw_providers(self):
         if not (RAW_ROOT / "wuxi" / "WuXi_Virtual_Library_Raw_Data").is_dir():
             self.skipTest("Ignored WuXi raw data is not present")
         if not (RAW_ROOT / "otava").is_dir():
             self.skipTest("Ignored OTAVA raw data is not present")
+        if not list((RAW_ROOT / "chemspace").glob("*.zip")):
+            self.skipTest("Ignored Chemspace raw data is not present")
 
         with tempfile.TemporaryDirectory() as temporary_directory:
             output_root = Path(temporary_directory) / "enumerations"
@@ -63,6 +65,46 @@ class ProcessRawInputsTest(unittest.TestCase):
             )
             self.assertTrue((output_root / "wuxi" / "WXE0001_gapars.new").is_file())
             self.assertTrue((output_root / "wuxi" / "WXE0074_gapars.new").is_file())
+            self.assertTrue(
+                (output_root / "chemspace" / "CSE_4aa_gapars.new").is_file()
+            )
+            reactant_index = read_tsv(output_root / "wuxi" / "reactants.tsv")
+            self.assertEqual(
+                list(reactant_index[0]),
+                [
+                    "smiles",
+                    "synthon",
+                    "feature_index",
+                    "reactant_id",
+                    "reactant_file",
+                    "enumeration",
+                    "reaction_id",
+                    "reactant_position",
+                    "core",
+                ],
+            )
+            self.assertTrue(reactant_index)
+            self.assertTrue(
+                all(json.loads(row["enumeration"]) for row in reactant_index)
+            )
+            self.assertEqual(
+                {
+                    row["core"]
+                    for row in reactant_index
+                    if row["reactant_file"].startswith("reactants/WXVL_")
+                },
+                {"False"},
+            )
+            self.assertEqual(
+                {
+                    row["core"]
+                    for row in reactant_index
+                    if row["reactant_file"].startswith(
+                        ("reactants/WXCD_", "reactants/WXDL_")
+                    )
+                },
+                {"True"},
+            )
 
             reactions = read_tsv(output_root / "reactions.tsv")
             self.assertIn("YAT_R010", {row["reaction_id"] for row in reactions})
@@ -72,11 +114,17 @@ class ProcessRawInputsTest(unittest.TestCase):
             self.assertNotIn("source", manifest[0])
             library_counts = {
                 library: sum(row["library"] == library for row in manifest)
-                for library in ("WXVL", "WXCD", "WXDL", "YAT")
+                for library in ("WXVL", "WXCD", "WXDL", "YAT", "Freedom_5_2026-01")
             }
             self.assertEqual(
                 library_counts,
-                {"WXVL": 9, "WXCD": 11, "WXDL": 54, "YAT": 1},
+                {
+                    "WXVL": 9,
+                    "WXCD": 11,
+                    "WXDL": 54,
+                    "YAT": 1,
+                    "Freedom_5_2026-01": 123,
+                },
             )
             otava_row = next(row for row in manifest if row["provider"] == "otava")
             self.assertEqual(otava_row["enumeration_id"], "YAT_R010")
@@ -109,6 +157,12 @@ class ProcessRawInputsTest(unittest.TestCase):
             self.assertEqual(summary_by_provider["otava"]["reaction_count"], "1")
             self.assertEqual(
                 summary_by_provider["otava"]["enumeration_file_count"], "1"
+            )
+            self.assertEqual(
+                summary_by_provider["chemspace"]["reaction_count"], "123"
+            )
+            self.assertEqual(
+                summary_by_provider["chemspace"]["enumeration_file_count"], "123"
             )
             self.assertTrue(
                 all(

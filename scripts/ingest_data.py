@@ -4,8 +4,9 @@
 import argparse
 import json
 import logging
-import math
+import operator
 import sys
+from functools import reduce
 from pathlib import Path
 
 
@@ -15,6 +16,9 @@ sys.path.insert(0, str(CONVERTER_DIR))
 
 import otava  # noqa: E402
 import wuxi  # noqa: E402
+import chemspace  # noqa: E402
+from fragment import features  # noqa: E402
+from fragment import arthor  # noqa: E402
 from utils import (  # noqa: E402
     MANIFEST_COLUMNS,
     REACTION_COLUMNS,
@@ -26,13 +30,17 @@ from utils import (  # noqa: E402
 )
 
 
-LOG = logging.getLogger("process_raw_inputs")
+LOG = logging.getLogger("ingest_data")
 SUMMARY_COLUMNS = (
     "provider",
     "reaction_count",
     "enumeration_file_count",
     "total_possible_molecules",
 )
+
+
+def product(values):
+    return reduce(operator.mul, values, 1)
 
 
 def find_otava_inputs(raw_root):
@@ -50,6 +58,16 @@ def find_otava_inputs(raw_root):
     if not inputs:
         raise ConversionError(f"No OTAVA inputs were found in {raw_root}")
     return sorted(set(inputs))
+
+
+def find_chemspace_archive(raw_root):
+    raw_root = Path(raw_root)
+    archives = sorted(raw_root.glob("*.zip")) if raw_root.is_dir() else []
+    if len(archives) != 1:
+        raise ConversionError(
+            f"Expected one Chemspace ZIP under {raw_root}, found {len(archives)}"
+        )
+    return archives[0]
 
 
 def smi_size(path):
@@ -114,7 +132,7 @@ def config_enumeration_size(config_path, reactant_size_cache):
             if path not in reactant_size_cache:
                 reactant_size_cache[path] = smi_size(path)
             sizes.append(reactant_size_cache[path])
-        total += math.prod(sizes)
+        total += product(sizes)
     return total
 
 
@@ -161,7 +179,7 @@ def register_otava(input_dir, output_dir, written, registry_dir):
     enum_id, reaction_smarts = otava.read_reaction(input_dir)
     config_path = output_dir / f"{enum_id}_gapars.new"
     reactant_sizes = [smi_size(path) for path in written if path.suffix == ".smi"]
-    enumeration_size = math.prod(reactant_sizes)
+    enumeration_size = product(reactant_sizes)
 
     reactions_path = registry_dir / "reactions.tsv"
     reaction_rows = read_tsv(reactions_path, REACTION_COLUMNS)
@@ -200,28 +218,72 @@ def register_otava(input_dir, output_dir, written, registry_dir):
     write_tsv(manifest_path, MANIFEST_COLUMNS, manifest_rows)
 
 
-def process_all(raw_root, output_root):
+def process_all(raw_root, output_root, wuxi_only=False, chemspace_only=False,
+                generate_features=False,
+                gen_cs_command="genCSfeats.py", feature_workers=None,
+                arthor_dir=arthor.DEFAULT_ARTHOR_DIR, arthor_jobs=8,
+                conversion_workers=None):
     raw_root = Path(raw_root).resolve()
     output_root = Path(output_root).resolve()
 
-    wuxi_raw = raw_root / "wuxi" / "WuXi_Virtual_Library_Raw_Data"
     written = []
-    for part, converter in (
-        (1, wuxi.convert_part1),
-        (2, wuxi.convert_part2),
-        (3, wuxi.convert_part3),
-    ):
-        LOG.info("Processing WuXi Part %d from %s", part, wuxi_raw)
-        written.extend(converter(wuxi_raw, output_root / "wuxi"))
+    if not chemspace_only:
+        wuxi_raw = raw_root / "wuxi" / "WuXi_Virtual_Library_Raw_Data"
+        for part, converter in (
+            (1, wuxi.convert_part1),
+            (2, wuxi.convert_part2),
+            (3, wuxi.convert_part3),
+        ):
+            LOG.info("Processing WuXi Part %d from %s", part, wuxi_raw)
+            written.extend(converter(wuxi_raw, output_root / "wuxi"))
 
-    otava_raw = raw_root / "otava"
-    for input_dir in find_otava_inputs(otava_raw):
-        enum_id, _ = otava.read_reaction(input_dir)
-        output_dir = output_root / "otava"
-        LOG.info("Processing OTAVA %s from %s", enum_id, input_dir)
-        otava_written = otava.convert(input_dir, output_dir)
-        register_otava(input_dir, output_dir, otava_written, output_root)
-        written.extend(otava_written)
+        wuxi_reactants_path = wuxi.write_reactant_index(output_root / "wuxi")
+        written.append(wuxi_reactants_path)
+        LOG.info("Wrote WuXi reactant index to %s", wuxi_reactants_path)
+
+        if generate_features:
+            feature_path = features.build_features(
+                wuxi_reactants_path,
+                output_root / "wuxi" / "features",
+                command=gen_cs_command,
+                workers=feature_workers,
+                arthor_dir=arthor_dir,
+                arthor_jobs=arthor_jobs,
+            )
+            written.append(feature_path)
+            LOG.info("Wrote WuXi fragment features to %s", feature_path.parent)
+
+    if not wuxi_only and not chemspace_only:
+        otava_raw = raw_root / "otava"
+        for input_dir in find_otava_inputs(otava_raw):
+            enum_id, _ = otava.read_reaction(input_dir)
+            output_dir = output_root / "otava"
+            LOG.info("Processing OTAVA %s from %s", enum_id, input_dir)
+            otava_written = otava.convert(input_dir, output_dir)
+            register_otava(input_dir, output_dir, otava_written, output_root)
+            written.extend(otava_written)
+
+    if not wuxi_only:
+        archive = find_chemspace_archive(raw_root / "chemspace")
+        LOG.info("Processing Chemspace from %s", archive)
+        chemspace_written = chemspace.convert(
+            archive,
+            output_root / "chemspace",
+            workers=conversion_workers,
+        )
+        written.extend(chemspace_written)
+        chemspace_reactants_path = output_root / "chemspace" / "reactants.tsv"
+        if generate_features:
+            feature_path = features.build_features(
+                chemspace_reactants_path,
+                output_root / "chemspace" / "features",
+                command=gen_cs_command,
+                workers=feature_workers,
+                arthor_dir=arthor_dir,
+                arthor_jobs=arthor_jobs,
+            )
+            written.append(feature_path)
+            LOG.info("Wrote Chemspace fragment features to %s", feature_path.parent)
 
     summary_path = write_summary(output_root)
     written.append(summary_path)
@@ -248,6 +310,32 @@ def main():
         choices=("DEBUG", "INFO", "WARNING", "ERROR"),
         default="INFO",
     )
+    provider_group = parser.add_mutually_exclusive_group()
+    provider_group.add_argument(
+        "--wuxi-only",
+        action="store_true",
+        help="Process WuXi without processing OTAVA inputs",
+    )
+    provider_group.add_argument(
+        "--chemspace-only",
+        action="store_true",
+        help="Process Chemspace without processing WuXi or OTAVA inputs",
+    )
+    parser.add_argument(
+        "--generate-fragment-features",
+        action="store_true",
+        help="Run server-side ChemSailor, ECFP4 and SYBYL feature generation",
+    )
+    parser.add_argument(
+        "--features-only",
+        action="store_true",
+        help="Generate features from an existing wuxi/reactants.tsv",
+    )
+    parser.add_argument("--gen-cs-command", default="genCSfeats.py")
+    parser.add_argument("--feature-workers", type=int)
+    parser.add_argument("--conversion-workers", type=int)
+    parser.add_argument("--arthor-dir", type=Path, default=arthor.DEFAULT_ARTHOR_DIR)
+    parser.add_argument("--arthor-jobs", type=int, default=8)
     args = parser.parse_args()
     logging.basicConfig(
         level=getattr(logging, args.log_level),
@@ -255,8 +343,30 @@ def main():
     )
 
     try:
-        process_all(args.raw_root, args.outdir)
-    except ConversionError as exc:
+        if args.features_only:
+            provider = "chemspace" if args.chemspace_only else "wuxi"
+            features.build_features(
+                args.outdir / provider / "reactants.tsv",
+                args.outdir / provider / "features",
+                command=args.gen_cs_command,
+                workers=args.feature_workers,
+                arthor_dir=args.arthor_dir,
+                arthor_jobs=args.arthor_jobs,
+            )
+        else:
+            process_all(
+                args.raw_root,
+                args.outdir,
+                wuxi_only=args.wuxi_only,
+                chemspace_only=args.chemspace_only,
+                generate_features=args.generate_fragment_features,
+                gen_cs_command=args.gen_cs_command,
+                feature_workers=args.feature_workers,
+                arthor_dir=args.arthor_dir,
+                arthor_jobs=args.arthor_jobs,
+                conversion_workers=args.conversion_workers,
+            )
+    except (ConversionError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
 
 

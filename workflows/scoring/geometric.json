@@ -1,0 +1,9 @@
+{
+  "name": "geometric",
+  "method": "geometric_mean",
+  "weights": {
+    "wecfp4": 0.50,
+    "chemsailor": 0.50
+  },
+  "threshold": 0.55
+}

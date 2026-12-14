@@ -1,0 +1,124 @@
+import csv
+import json
+from pathlib import Path
+
+import numpy as np
+from rdkit.Chem import AllChem
+
+from dev.rediscovery import prepare_rediscovery, test_rediscovery
+
+
+def write_reactants(path, rows):
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(("SMILES", "iky", "code", "SMILES_synthon"))
+        writer.writerows(rows)
+
+
+def test_prepare_writes_role_and_unique_feature_mappings(tmp_path):
+    first = tmp_path / "first.smi"
+    second = tmp_path / "second.smi"
+    write_reactants(first, [
+        ("CC", "key1", "A1", "C[U]"),
+        ("CCC", "key2", "A2", "CC[U]"),
+    ])
+    write_reactants(second, [
+        ("CN", "key3", "B1", "N[U]"),
+        ("CC", "key1", "B2", "C[U]"),
+    ])
+    config = tmp_path / "test_pars.new"
+    config.write_text(
+        "# Reactant\n"
+        "r1:\tfirst.smi\n"
+        "r2:\tsecond.smi\n\n"
+        "# Fixed\n\n"
+        "# Reaction Sequence 1\n"
+        "R1:\ttest\t[C:1]-[U].[U]-[N:2]>>[C:1]-[N:2]\tr1+r2:p1\n",
+        encoding="utf-8",
+    )
+
+    outdir = tmp_path / "prepared"
+    metadata_path = prepare_rediscovery.prepare(
+        config, outdir, skip_features=True
+    )
+
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    assert metadata["role_rows"] == 4
+    assert metadata["unique_synthons"] == 3
+    assert metadata["sequences"][0]["combination_count"] == 4
+    roles = list(csv.DictReader(
+        (outdir / "roles.tsv").open(encoding="utf-8"), delimiter="\t"
+    ))
+    assert [row["code"] for row in roles] == ["A1", "A2", "B1", "B2"]
+    assert roles[0]["feature_index"] == roles[3]["feature_index"]
+
+
+def test_assignments_cover_every_fragment_with_more_roles_than_fragments():
+    assignments = list(test_rediscovery.role_fragment_assignments(
+        ("r1", "r2", "r3"), ("a", "b")
+    ))
+    assert len(assignments) == 6
+    assert all(set(assignment) == {"a", "b"} for assignment in assignments)
+
+
+def test_best_first_candidates_use_best_sum_across_assignments():
+    sequence = {
+        "name": "RS#1",
+        "steps": [("test", None, ["r1", "r2", "r3"], "p1")],
+    }
+    hypothesis = {"id": "coupling1", "fragments": {"a": "A", "b": "B"}}
+    scores = {}
+    values = {
+        ("r1", "a"): [0.9, 0.1], ("r1", "b"): [0.1, 0.2],
+        ("r2", "a"): [0.8, 0.1], ("r2", "b"): [0.2, 0.1],
+        ("r3", "a"): [0.1, 0.2], ("r3", "b"): [0.7, 0.1],
+    }
+    for (role, fragment), role_values in values.items():
+        scores[test_rediscovery.score_key(
+            "RS#1", "coupling1", role, fragment, "ecfp4"
+        )] = np.asarray(role_values, dtype=np.float32)
+
+    streams = test_rediscovery.candidate_streams(
+        "ecfp4", [hypothesis], [sequence], scores, {}, top_k=2
+    )
+    candidates = list(test_rediscovery.merge_streams(streams, limit=3))
+
+    assert candidates[0]["row_indices"] == (0, 0, 0)
+    assert candidates[0]["assignment"] == ("a", "a", "b")
+    assert candidates[0]["score"] == np.float32(2.4)
+    assert [item["score"] for item in candidates] == sorted(
+        (item["score"] for item in candidates), reverse=True
+    )
+
+
+def test_product_cache_falls_back_to_original_reactant_smiles(tmp_path):
+    sequence = {
+        "name": "RS#1",
+        "steps": [(
+            "coupling",
+            AllChem.ReactionFromSmarts("[C:1].[N:2]>>[C:1][N:2]"),
+            ["r1", "r2"],
+            "p1",
+        )],
+    }
+    roles = {
+        "RS#1": {
+            "r1": [{"code": "C", "synthon": "[U]", "smiles": "C"}],
+            "r2": [{"code": "N", "synthon": "[U]", "smiles": "N"}],
+        }
+    }
+    item = {
+        "sequence": "RS#1",
+        "roles": ("r1", "r2"),
+        "row_indices": (0, 0),
+    }
+    cache = test_rediscovery.ProductCache(
+        tmp_path / "products.sqlite", [sequence], roles, {}, "fixture"
+    )
+    try:
+        smiles, product_key = cache.product(item)
+    finally:
+        cache.close()
+
+    assert smiles == "CN"
+    assert product_key

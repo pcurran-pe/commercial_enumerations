@@ -1,0 +1,24 @@
+{
+  "name": "proxy_union",
+  "fragment_filter": {
+    "method": "threshold_any",
+    "thresholds": {
+      "wecfp4": 0.30,
+      "chemsailor": 0.80
+    }
+  },
+  "enumeration_filter": {
+    "method": "threshold_any",
+    "thresholds": {
+      "proxy_sim": 0.75,
+      "proxy_bioml_probability": 0.60,
+      "proxy_bioml_activity": 6.0
+    },
+    "minimums": {
+      "proxy_bioml_probability": 0.10,
+      "proxy_bioml_activity": 4.0,
+      "proxy_bioml_similarity": 0.20
+    },
+    "min_passing_combinations": 10
+  }
+}

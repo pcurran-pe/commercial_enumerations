@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts" / "redock_references.py"
+SCRIPT = ROOT / "dev" / "redocking" / "redock_references.py"
 SPEC = importlib.util.spec_from_file_location("redock_references", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 redock = importlib.util.module_from_spec(SPEC)

@@ -23,6 +23,17 @@ MANIFEST_COLUMNS = (
     "config_path",
 )
 REACTION_COLUMNS = ("reaction_id", "reaction_smarts")
+REACTANT_INDEX_COLUMNS = (
+    "smiles",
+    "synthon",
+    "feature_index",
+    "reactant_id",
+    "reactant_file",
+    "enumeration",
+    "reaction_id",
+    "reactant_position",
+    "core",
+)
 
 
 class ConversionError(ValueError):

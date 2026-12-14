@@ -1,0 +1,10 @@
+{
+  "name": "current_union",
+  "fragment_filter": {
+    "method": "threshold_any",
+    "thresholds": {
+      "wecfp4": 0.30,
+      "chemsailor": 0.80
+    }
+  }
+}

@@ -1,3 +1,23 @@
 /data/
 /inspiration/
 /examples/
+/reports/
+
+# Generated development-experiment artifacts. Keep scripts and small inputs,
+# but never commit enumerations, matrices, plots, feature DBs, or result tables.
+/dev/**/outputs/
+/dev/**/results/
+/dev/**/work/
+/dev/**/*.atfp
+/dev/**/*.cfs
+/dev/**/*.npy
+/dev/**/*.npz
+/dev/**/*.sqlite
+/dev/**/*.sqlite-*
+__pycache__/
+.DS_Store
+/.pnpm-store/
+/frontend/node_modules/
+/frontend/dist/
+/frontend/public/data/
+/frontend/*.tsbuildinfo

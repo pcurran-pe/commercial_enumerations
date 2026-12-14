@@ -1,0 +1,10 @@
+{
+  "name": "weighted",
+  "method": "weighted_sum",
+  "weights": {
+    "ecfp4": 0.25,
+    "wecfp4": 0.25,
+    "chemsailor": 0.50
+  },
+  "threshold": 0.55
+}

@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+import csv
+import json
+import pickle
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from fragment import features
+
+
+class FragmentFeaturesTest(unittest.TestCase):
+    def test_attachment_labels_are_normalised_in_left_to_right_order(self):
+        self.assertEqual(
+            features.attachment_map_smiles("C[2*].N[1*]"),
+            "C[*:1].N[*:2]",
+        )
+
+    def test_otava_attachment_atoms_are_normalised(self):
+        examples = {
+            "CC[U]": "CC[*:1]",
+            "[Np]N": "[*:1]N",
+            "C=[Pu]": "C=[*:1]",
+            "[Am]S": "[*:1]S",
+        }
+        for smiles, expected in examples.items():
+            with self.subTest(smiles=smiles):
+                self.assertEqual(features.attachment_map_smiles(smiles), expected)
+
+    def test_ordinary_building_block_is_retained_for_features(self):
+        self.assertEqual(features.feature_smiles("CC(=O)O"), "CC(=O)O")
+
+    def test_builds_aligned_feature_files(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            reactants = root / "reactants.tsv"
+            columns = ("synthon", "feature_index")
+            with reactants.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=columns, delimiter="\t")
+                writer.writeheader()
+                writer.writerows(
+                    [
+                        {"synthon": "C[*:1]", "feature_index": "0"},
+                        {"synthon": "N[*:1]", "feature_index": "1"},
+                        {"synthon": "C[*:1]", "feature_index": "0"},
+                    ]
+                )
+
+            def fake_chemsailor(input_path, command):
+                output = input_path.with_suffix(".cfs")
+                with output.open("wb") as handle:
+                    for index, synthon in enumerate(("C[*:1]", "N[*:1]")):
+                        pickle.dump((str(index), synthon, np.ones(128)), handle)
+                return output
+
+            def fake_arthor(smiles_path, atfp_path, jobs, arthor_dir):
+                atfp_path.write_bytes(b"fake-atfp")
+                return atfp_path
+
+            fake_sybyl = np.zeros((2, 25), dtype=np.int8)
+            with mock.patch.object(features, "run_chemsailor", side_effect=fake_chemsailor), \
+                    mock.patch.object(features.arthor, "build_database", side_effect=fake_arthor), \
+                    mock.patch.object(features.arthor, "version", return_value="smi2atfp v3.4.7"), \
+                    mock.patch.object(features, "generate_sybyl_features", return_value=fake_sybyl):
+                cfs = features.build_features(reactants, root / "features", workers=1)
+
+            self.assertTrue(cfs.is_file())
+            self.assertTrue((root / "features" / "reactants.atfp").is_file())
+            self.assertTrue((root / "features" / "reactants.arthor.smi").is_file())
+            self.assertEqual(np.load(cfs.with_suffix(".sybyl.npy")).shape, (2, 25))
+            metadata = json.loads(
+                (root / "features" / "reactants.features.json").read_text()
+            )
+            self.assertEqual(metadata["rows"], 2)
+            self.assertEqual(metadata["arthor_bits"], 1024)
+
+
+if __name__ == "__main__":
+    unittest.main()
