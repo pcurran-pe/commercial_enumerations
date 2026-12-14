@@ -53,6 +53,40 @@ def test_prepare_writes_role_and_unique_feature_mappings(tmp_path):
     assert roles[0]["feature_index"] == roles[3]["feature_index"]
 
 
+def test_prepare_infers_reaction_specific_synthons_from_legacy_files(tmp_path):
+    amines = tmp_path / "amines.smi"
+    acid_chlorides = tmp_path / "acid_chlorides.smi"
+    legacy_header = "SMILES\tinchi\tcatalog_id\tsource\tprice_1g\tID\n"
+    amines.write_text(
+        legacy_header + "CN\tkey-a\t\t\t\t10\n",
+        encoding="utf-8",
+    )
+    acid_chlorides.write_text(
+        legacy_header + "CC(=O)Cl\tkey-b\t\t\t\t20\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "legacy_pars.new"
+    config.write_text(
+        "# Reactant\n"
+        "r1:\tamines.smi\n"
+        "r2:\tacid_chlorides.smi\n\n"
+        "# Fixed\n\n"
+        "# Reaction Sequence 1\n"
+        "R1:\tAmide coupling\t[NH2:1].[C:2](=O)Cl>>[NH:1][C:2](=O)\tr1+r2:p1\n",
+        encoding="utf-8",
+    )
+
+    outdir = tmp_path / "prepared"
+    prepare_rediscovery.prepare(config, outdir, skip_features=True)
+    roles = list(csv.DictReader(
+        (outdir / "roles.tsv").open(encoding="utf-8"), delimiter="\t"
+    ))
+
+    assert [row["code"] for row in roles] == ["10", "20"]
+    assert all("[*:1]" in row["synthon"] for row in roles)
+    assert "Cl" not in roles[1]["synthon"]
+
+
 def test_assignments_cover_every_fragment_with_more_roles_than_fragments():
     assignments = list(test_rediscovery.role_fragment_assignments(
         ("r1", "r2", "r3"), ("a", "b")

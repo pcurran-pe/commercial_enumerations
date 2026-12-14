@@ -11,10 +11,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
+CONVERTERS = SCRIPTS / "converters"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(CONVERTERS))
 
 import enumerate as enumeration  # noqa: E402
+import wuxi as wuxi_converter  # noqa: E402
 from fragment import arthor, features  # noqa: E402
+from rdkit import Chem  # noqa: E402
+from rdkit.Chem import AllChem  # noqa: E402
+
+
+wuxi_converter.Chem = Chem
+wuxi_converter.AllChem = AllChem
 
 
 ROLE_COLUMNS = (
@@ -43,21 +52,85 @@ def sequence_roles(sequence):
 def read_reactants(path):
     with Path(path).open(encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
-        required = {"SMILES", "SMILES_synthon", "code"}
-        missing = required - set(reader.fieldnames or ())
-        if missing:
-            raise ValueError(
-                "%s: missing columns %s" % (path, ", ".join(sorted(missing)))
-            )
+        fields = {name.lower(): name for name in (reader.fieldnames or ())}
+        if "smiles" not in fields:
+            raise ValueError("%s: missing column SMILES" % path)
+        code_fields = [
+            fields[name] for name in ("code", "catalog_id", "id")
+            if name in fields
+        ]
+        if not code_fields:
+            raise ValueError("%s: missing code, catalog_id or ID column" % path)
+        synthon_field = fields.get("smiles_synthon")
         rows = []
         for line_number, row in enumerate(reader, 2):
-            values = {name: (row[name] or "").strip() for name in required}
-            if not all(values.values()):
-                raise ValueError("%s:%d: blank reactant value" % (path, line_number))
-            rows.append(values)
+            smiles = (row[fields["smiles"]] or "").strip()
+            code = next(
+                ((row[name] or "").strip() for name in code_fields
+                 if (row[name] or "").strip()),
+                "",
+            )
+            synthon = (row[synthon_field] or "").strip() if synthon_field else ""
+            if not smiles or not code:
+                raise ValueError("%s:%d: blank SMILES or reactant code" %
+                                 (path, line_number))
+            rows.append({
+                "SMILES": smiles,
+                "SMILES_synthon": synthon,
+                "code": code,
+                "source_line": line_number,
+            })
     if not rows:
         raise ValueError("No reactants found in %s" % path)
     return rows
+
+
+def first_role_use(sequence, role):
+    for reaction_name, reaction, step_roles, _ in sequence["steps"]:
+        for position, step_role in enumerate(step_roles):
+            if step_role == role:
+                return reaction_name, reaction, position
+    raise ValueError("Role %s is not used by %s" % (role, sequence["name"]))
+
+
+def infer_role_synthons(rows, sequence, role, path):
+    """Return reaction-specific synthons, retaining supplied synthons verbatim."""
+    if all(row["SMILES_synthon"] for row in rows):
+        return rows
+
+    reaction_name, reaction, position = first_role_use(sequence, role)
+    smarts = AllChem.ReactionToSmarts(reaction)
+    source = "%s %s/%s" % (path, sequence["name"], reaction_name)
+    try:
+        prepared = wuxi_converter.prepare_synthon_reaction(
+            smarts, position, source
+        )
+    except ValueError as exc:
+        if "No product attachment found" not in str(exc):
+            raise
+        prepared = None
+
+    inferred = []
+    for row in rows:
+        if row["SMILES_synthon"]:
+            synthons = [row["SMILES_synthon"]]
+        else:
+            molecule = Chem.MolFromSmiles(row["SMILES"])
+            if molecule is None:
+                raise ValueError(
+                    "%s:%d: invalid SMILES" % (path, row["source_line"])
+                )
+            if prepared is None:
+                synthons = [Chem.MolToSmiles(molecule, canonical=True)]
+            else:
+                synthons = wuxi_converter.reactant_synthons(
+                    molecule,
+                    prepared,
+                    "%s:%d (%s)" % (path, row["source_line"], row["code"]),
+                )
+        for synthon in synthons:
+            inferred.append({**row, "SMILES_synthon": synthon})
+    return inferred
 
 
 def prepare(config_path, outdir, workers=None, gen_cs_command="genCSfeats.py",
@@ -82,7 +155,7 @@ def prepare(config_path, outdir, workers=None, gen_cs_command="genCSfeats.py",
                 raise ValueError("Undefined reactant role %s" % role)
             if path not in file_cache:
                 file_cache[path] = read_reactants(path)
-            rows = file_cache[path]
+            rows = infer_role_synthons(file_cache[path], sequence, role, path)
             size *= len(rows)
             for row_index, row in enumerate(rows):
                 synthon = row["SMILES_synthon"]
