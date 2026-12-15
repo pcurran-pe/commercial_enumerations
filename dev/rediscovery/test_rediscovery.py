@@ -30,8 +30,12 @@ except ImportError:
     _tensorflow = None
 
 import numpy as np
-from rdkit import Chem
-from rdkit.Chem import inchi
+from rdkit import Chem, DataStructs
+from rdkit.Chem import AllChem, inchi
+try:
+    from rdkit.Chem import rdFingerprintGenerator
+except ImportError:  # Older server RDKit releases use the AllChem API.
+    rdFingerprintGenerator = None
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +53,19 @@ INDIVIDUAL_METHODS = ("ecfp4", "sybyl", "wecfp4", "chemsailor")
 FRAGMENT_METHODS = INDIVIDUAL_METHODS + ("balanced", "rank_fusion")
 PROXY_BASE_METHODS = ("wecfp4", "chemsailor", "balanced")
 DEFAULT_CHEMSAILOR = "/opt/pharmenable/Models/ChemSpace.hdf5"
+try:
+    _ECFP4_GENERATOR = rdFingerprintGenerator.GetMorganGenerator(
+        radius=2, fpSize=1024
+    ) if rdFingerprintGenerator is not None else None
+except AttributeError:
+    _ECFP4_GENERATOR = None
+
+
+def ecfp4_fingerprint(molecule):
+    """Return the 1024-bit binary ECFP4 used for product comparisons."""
+    if _ECFP4_GENERATOR is not None:
+        return _ECFP4_GENERATOR.GetFingerprint(molecule)
+    return AllChem.GetMorganFingerprintAsBitVect(molecule, 2, nBits=1024)
 
 
 def sha256_file(path):
@@ -500,6 +517,7 @@ def role_ranks(item, method, scores, derived_cache):
 
 
 def evaluate_method(method, candidates, product_cache, roles, target_key,
+                    target_fingerprint,
                     max_combinations, top_count, output_path,
                     scores=None, derived_cache=None):
     started = time.time()
@@ -507,6 +525,10 @@ def evaluate_method(method, candidates, product_cache, roles, target_key,
     seen_products = set()
     target_rank = None
     target_item = None
+    best_similarity = -1.0
+    best_similarity_rank = None
+    best_similarity_smiles = ""
+    best_similarity_key = ""
     top_rows = []
     for item in candidates:
         if attempted >= max_combinations:
@@ -522,6 +544,17 @@ def evaluate_method(method, candidates, product_cache, roles, target_key,
             continue
         seen_products.add(product_key)
         unique_rank = len(seen_products)
+        product = Chem.MolFromSmiles(smiles)
+        if product is None:
+            raise ValueError("Could not parse enumerated product: %s" % smiles)
+        target_similarity = DataStructs.TanimotoSimilarity(
+            target_fingerprint, ecfp4_fingerprint(product)
+        )
+        if target_similarity > best_similarity:
+            best_similarity = target_similarity
+            best_similarity_rank = unique_rank
+            best_similarity_smiles = smiles
+            best_similarity_key = product_key
         codes = [
             roles[item["sequence"]][role][row_index]["code"]
             for role, row_index in zip(item["roles"], item["row_indices"])
@@ -535,6 +568,7 @@ def evaluate_method(method, candidates, product_cache, roles, target_key,
                 "sequence": item["sequence"],
                 "reactant_codes": "+".join(codes),
                 "hypothesis": item.get("hypothesis", ""),
+                "target_ecfp4_similarity": "%.6f" % target_similarity,
             })
         if product_key == target_key:
             target_rank = unique_rank
@@ -546,7 +580,7 @@ def evaluate_method(method, candidates, product_cache, roles, target_key,
 
     columns = (
         "rank", "score", "smiles", "inchikey", "sequence",
-        "reactant_codes", "hypothesis",
+        "reactant_codes", "hypothesis", "target_ecfp4_similarity",
     )
     with output_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(
@@ -572,6 +606,12 @@ def evaluate_method(method, candidates, product_cache, roles, target_key,
         ),
         "full_role_ranks": json.dumps(ranks, sort_keys=True, separators=(",", ":")),
         "best_fragmentation": target_item.get("hypothesis", "") if target_item else "",
+        "best_product_ecfp4_similarity": (
+            "%.6f" % best_similarity if best_similarity >= 0.0 else ""
+        ),
+        "best_product_rank": best_similarity_rank or "",
+        "best_product_smiles": best_similarity_smiles,
+        "best_product_inchikey": best_similarity_key,
         "runtime_seconds": "%.2f" % (time.time() - started),
     }
 
@@ -667,6 +707,7 @@ def run(args):
     target_molecule, hypotheses = target_hypotheses(args.target)
     target_smiles = Chem.MolToSmiles(target_molecule, canonical=True)
     target_key = inchi.MolToInchiKey(target_molecule)
+    target_fingerprint = ecfp4_fingerprint(target_molecule)
     write_fragments(outdir / "target_fragments.tsv", target_smiles, hypotheses)
     compatible_count = sum(
         len(hypothesis["fragments"]) <= len(sequence_roles(sequence))
@@ -733,6 +774,7 @@ def run(args):
                 product_cache,
                 roles,
                 target_key,
+                target_fingerprint,
                 args.max_combinations,
                 args.top,
                 top_dir / (method + ".tsv"),
@@ -740,43 +782,47 @@ def run(args):
                 derived_cache,
             ))
 
-        pool_by_key = {}
-        for method in PROXY_BASE_METHODS:
-            streams = candidate_streams(
-                method, hypotheses, sequences, scores, derived_cache,
-                args.role_top_k,
+        if not args.fragment_only:
+            pool_by_key = {}
+            for method in PROXY_BASE_METHODS:
+                streams = candidate_streams(
+                    method, hypotheses, sequences, scores, derived_cache,
+                    args.role_top_k,
+                )
+                for item in merge_streams(streams, args.proxy_pool):
+                    key = (item["sequence"], item["row_indices"])
+                    pool_by_key.setdefault(key, item)
+            reranked = proxy_candidates(
+                engine, list(pool_by_key.values()), hypotheses, roles, scores,
+                target_smiles,
             )
-            for item in merge_streams(streams, args.proxy_pool):
-                key = (item["sequence"], item["row_indices"])
-                pool_by_key.setdefault(key, item)
-        reranked = proxy_candidates(
-            engine, list(pool_by_key.values()), hypotheses, roles, scores,
-            target_smiles,
-        )
-        for method in ("proxy_sim", "combined_proxy"):
-            print("Ranking product-proxy method: %s" % method)
-            ranking_rows.append(evaluate_method(
-                method,
-                iter(reranked[method]),
-                product_cache,
-                roles,
-                target_key,
-                args.max_combinations,
-                args.top,
-                top_dir / (method + ".tsv"),
-            ))
+            for method in ("proxy_sim", "combined_proxy"):
+                print("Ranking product-proxy method: %s" % method)
+                ranking_rows.append(evaluate_method(
+                    method,
+                    iter(reranked[method]),
+                    product_cache,
+                    roles,
+                    target_key,
+                    target_fingerprint,
+                    args.max_combinations,
+                    args.top,
+                    top_dir / (method + ".tsv"),
+                ))
     finally:
         product_cache.close()
 
     for row in ranking_rows:
         row["target_inchikey"] = target_key
         row["role_top_k"] = args.role_top_k
-        row["proxy_pool"] = args.proxy_pool
+        row["proxy_pool"] = "" if args.fragment_only else args.proxy_pool
     ranking_columns = (
         "method", "target_found", "target_unique_product_rank",
         "combinations_enumerated", "valid_products", "unique_products",
         "reaction_failures", "duplicate_products", "target_reactant_codes",
         "full_role_ranks", "best_fragmentation", "runtime_seconds",
+        "best_product_ecfp4_similarity", "best_product_rank",
+        "best_product_smiles", "best_product_inchikey",
         "target_inchikey", "role_top_k", "proxy_pool",
     )
     rankings_path = outdir / "rankings.tsv"
@@ -794,6 +840,10 @@ def main():
     parser.add_argument("--role-top-k", type=int, default=1000)
     parser.add_argument("--max-combinations", type=int, default=100000)
     parser.add_argument("--proxy-pool", type=int, default=100000)
+    parser.add_argument(
+        "--fragment-only", action="store_true",
+        help="Run fragment ranking methods without product-proxy reranking",
+    )
     parser.add_argument("--top", type=int, default=100)
     parser.add_argument("--chemsailor-model", default=DEFAULT_CHEMSAILOR)
     parser.add_argument("--production-path", default="/opt/pharmenable/Production")

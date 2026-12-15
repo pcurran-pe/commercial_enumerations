@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from rdkit import Chem
+from rdkit import Chem, DataStructs
 from rdkit.Chem import AllChem
 
 from dev.rediscovery import prepare_rediscovery, test_rediscovery
@@ -202,3 +202,62 @@ def test_product_cache_falls_back_to_original_reactant_smiles(tmp_path):
 
     assert smiles == "CN"
     assert product_key
+
+
+def test_evaluate_method_reports_best_product_ecfp4_when_target_missing(tmp_path):
+    target = Chem.MolFromSmiles("CCO")
+    products = ("CCCC", "CCN")
+
+    class FakeProductCache(object):
+        def product(self, item):
+            molecule = Chem.MolFromSmiles(item["product_smiles"])
+            return item["product_smiles"], Chem.MolToInchiKey(molecule)
+
+        def commit(self):
+            pass
+
+    candidates = [
+        {
+            "sequence": "RS#1",
+            "roles": ("r1",),
+            "row_indices": (0,),
+            "score": 2.0 - index,
+            "hypothesis": "coupling1",
+            "assignment": ("a",),
+            "product_smiles": smiles,
+        }
+        for index, smiles in enumerate(products)
+    ]
+    roles = {"RS#1": {"r1": [{"code": "A1"}]}}
+    target_fingerprint = test_rediscovery.ecfp4_fingerprint(target)
+    expected = [
+        DataStructs.TanimotoSimilarity(
+            target_fingerprint,
+            test_rediscovery.ecfp4_fingerprint(Chem.MolFromSmiles(smiles)),
+        )
+        for smiles in products
+    ]
+
+    result = test_rediscovery.evaluate_method(
+        "ecfp4",
+        iter(candidates),
+        FakeProductCache(),
+        roles,
+        Chem.MolToInchiKey(target),
+        target_fingerprint,
+        10,
+        10,
+        tmp_path / "top.tsv",
+    )
+
+    best_index = int(np.argmax(expected))
+    assert result["target_found"] == "False"
+    assert float(result["best_product_ecfp4_similarity"]) == round(
+        expected[best_index], 6
+    )
+    assert result["best_product_rank"] == best_index + 1
+    assert result["best_product_smiles"] == products[best_index]
+    top_rows = list(csv.DictReader(
+        (tmp_path / "top.tsv").open(encoding="utf-8"), delimiter="\t"
+    ))
+    assert "target_ecfp4_similarity" in top_rows[0]
