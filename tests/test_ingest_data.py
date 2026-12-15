@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,42 @@ def read_tsv(path):
 
 
 class IngestDataTest(unittest.TestCase):
+    def test_skip_remote_defers_features_without_reusable_cfs(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            with mock.patch.object(
+                ingest_data.features, "build_features"
+            ) as build_features:
+                result = ingest_data.build_features_or_defer(
+                    root / "reactants.tsv",
+                    root / "features",
+                    skip_remote=True,
+                )
+
+            self.assertIsNone(result)
+            build_features.assert_not_called()
+
+    def test_skip_remote_reuses_existing_cfs(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            features_dir = root / "features"
+            features_dir.mkdir()
+            cfs_path = features_dir / "reactants.atm_map.cfs"
+            cfs_path.write_bytes(b"existing")
+            with mock.patch.object(
+                ingest_data.features,
+                "build_features",
+                return_value=cfs_path,
+            ) as build_features:
+                result = ingest_data.build_features_or_defer(
+                    root / "reactants.tsv",
+                    features_dir,
+                    skip_remote=True,
+                )
+
+            self.assertEqual(result, cfs_path)
+            build_features.assert_called_once()
+
     def test_discovers_provider_specific_versions(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             raw_root = Path(temporary_directory) / "raw"

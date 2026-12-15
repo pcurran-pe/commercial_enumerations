@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+skip_remote=0
+for argument in "$@"; do
+    case "$argument" in
+        --skip-remote|--skip_remote)
+            skip_remote=1
+            ;;
+        *)
+            echo "Unknown argument: $argument" >&2
+            echo "Usage: $0 [--skip-remote]" >&2
+            exit 2
+            ;;
+    esac
+done
+
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 database_root="${DATABASE_ROOT:-/work/Databases/commercial_enumerations}"
 raw_root="$database_root/raw"
@@ -64,6 +78,9 @@ args=(
 
 if [[ -n "${GEN_CS_COMMAND:-}" ]]; then
     args+=(--gen-cs-command "$GEN_CS_COMMAND")
+fi
+if (( skip_remote )); then
+    args+=(--skip-remote)
 fi
 
 exec "$python_bin" "$repo_root/scripts/ingest_data.py" "${args[@]}"

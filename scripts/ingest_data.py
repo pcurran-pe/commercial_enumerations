@@ -270,10 +270,26 @@ def write_otava_reactant_index(output_dir):
     return index_path
 
 
+def build_features_or_defer(reactants_path, features_dir, skip_remote=False,
+                            **kwargs):
+    """Build features unless doing so would require a skipped remote CFS job."""
+    features_dir = Path(features_dir)
+    cfs_path = features_dir / "reactants.atm_map.cfs"
+    if skip_remote and not cfs_path.is_file():
+        LOG.warning(
+            "Skipping fragment features for %s because --skip-remote was set "
+            "and no reusable ChemSailor file exists at %s",
+            reactants_path,
+            cfs_path,
+        )
+        return None
+    return features.build_features(reactants_path, features_dir, **kwargs)
+
+
 def process_versioned(raw_root, output_root, generate_features=True,
                       gen_cs_command=DEFAULT_GEN_CS_COMMAND, feature_workers=None,
                       arthor_dir=arthor.DEFAULT_ARTHOR_DIR, arthor_jobs=8,
-                      conversion_workers=None):
+                      conversion_workers=None, skip_remote=False):
     """Process every discovered provider version into provider/version outputs."""
     raw_root = Path(raw_root).resolve()
     output_root = Path(output_root).resolve()
@@ -294,10 +310,10 @@ def process_versioned(raw_root, output_root, generate_features=True,
             converter(sources[0], output_dir, registry_dir=registry_dir)
         reactants_path = wuxi.write_reactant_index(output_dir)
         if generate_features:
-            features.build_features(
+            build_features_or_defer(
                 reactants_path, output_dir / "features", command=gen_cs_command,
                 workers=feature_workers, arthor_dir=arthor_dir,
-                arthor_jobs=arthor_jobs,
+                arthor_jobs=arthor_jobs, skip_remote=skip_remote,
             )
         processed.append(("wuxi", version, output_dir))
         registry_dirs.add(registry_dir)
@@ -315,10 +331,11 @@ def process_versioned(raw_root, output_root, generate_features=True,
             registry_dir=registry_dir,
         )
         if generate_features:
-            features.build_features(
+            build_features_or_defer(
                 output_dir / "reactants.tsv", output_dir / "features",
                 command=gen_cs_command, workers=feature_workers,
                 arthor_dir=arthor_dir, arthor_jobs=arthor_jobs,
+                skip_remote=skip_remote,
             )
         processed.append(("chemspace", version, output_dir))
         registry_dirs.add(registry_dir)
@@ -346,10 +363,10 @@ def process_versioned(raw_root, output_root, generate_features=True,
                 )
         reactants_path = write_otava_reactant_index(output_dir)
         if generate_features:
-            features.build_features(
+            build_features_or_defer(
                 reactants_path, output_dir / "features", command=gen_cs_command,
                 workers=feature_workers, arthor_dir=arthor_dir,
-                arthor_jobs=arthor_jobs,
+                arthor_jobs=arthor_jobs, skip_remote=skip_remote,
             )
         processed.append(("otava", version, output_dir))
         registry_dirs.add(registry_dir)
@@ -410,7 +427,7 @@ def process_all(raw_root, output_root, wuxi_only=False, chemspace_only=False,
                 generate_features=False,
                 gen_cs_command=DEFAULT_GEN_CS_COMMAND, feature_workers=None,
                 arthor_dir=arthor.DEFAULT_ARTHOR_DIR, arthor_jobs=8,
-                conversion_workers=None):
+                conversion_workers=None, skip_remote=False):
     raw_root = Path(raw_root).resolve()
     output_root = Path(output_root).resolve()
 
@@ -430,16 +447,18 @@ def process_all(raw_root, output_root, wuxi_only=False, chemspace_only=False,
         LOG.info("Wrote WuXi reactant index to %s", wuxi_reactants_path)
 
         if generate_features:
-            feature_path = features.build_features(
+            feature_path = build_features_or_defer(
                 wuxi_reactants_path,
                 output_root / "wuxi" / "features",
                 command=gen_cs_command,
                 workers=feature_workers,
                 arthor_dir=arthor_dir,
                 arthor_jobs=arthor_jobs,
+                skip_remote=skip_remote,
             )
-            written.append(feature_path)
-            LOG.info("Wrote WuXi fragment features to %s", feature_path.parent)
+            if feature_path is not None:
+                written.append(feature_path)
+                LOG.info("Wrote WuXi fragment features to %s", feature_path.parent)
 
     if not wuxi_only and not chemspace_only:
         otava_raw = raw_root / "otava"
@@ -462,16 +481,18 @@ def process_all(raw_root, output_root, wuxi_only=False, chemspace_only=False,
         written.extend(chemspace_written)
         chemspace_reactants_path = output_root / "chemspace" / "reactants.tsv"
         if generate_features:
-            feature_path = features.build_features(
+            feature_path = build_features_or_defer(
                 chemspace_reactants_path,
                 output_root / "chemspace" / "features",
                 command=gen_cs_command,
                 workers=feature_workers,
                 arthor_dir=arthor_dir,
                 arthor_jobs=arthor_jobs,
+                skip_remote=skip_remote,
             )
-            written.append(feature_path)
-            LOG.info("Wrote Chemspace fragment features to %s", feature_path.parent)
+            if feature_path is not None:
+                written.append(feature_path)
+                LOG.info("Wrote Chemspace fragment features to %s", feature_path.parent)
 
     summary_path = write_summary(output_root)
     written.append(summary_path)
@@ -525,6 +546,12 @@ def main():
         help="Discover provider versions and write <provider>/<YYYYMM> outputs",
     )
     parser.add_argument(
+        "--skip-remote",
+        "--skip_remote",
+        action="store_true",
+        help="Do not deploy ChemSailor; reuse an existing CFS or defer features",
+    )
+    parser.add_argument(
         "--gen-cs-command",
         help=(
             "Override the ChemSailor executable; by default genCSfeats.py is "
@@ -558,16 +585,18 @@ def main():
                 arthor_dir=args.arthor_dir,
                 arthor_jobs=args.arthor_jobs,
                 conversion_workers=args.conversion_workers,
+                skip_remote=args.skip_remote,
             )
         elif args.features_only:
             provider = "chemspace" if args.chemspace_only else "wuxi"
-            features.build_features(
+            build_features_or_defer(
                 args.outdir / provider / "reactants.tsv",
                 args.outdir / provider / "features",
                 command=gen_cs_command,
                 workers=args.feature_workers,
                 arthor_dir=args.arthor_dir,
                 arthor_jobs=args.arthor_jobs,
+                skip_remote=args.skip_remote,
             )
         else:
             process_all(
@@ -581,6 +610,7 @@ def main():
                 arthor_dir=args.arthor_dir,
                 arthor_jobs=args.arthor_jobs,
                 conversion_workers=args.conversion_workers,
+                skip_remote=args.skip_remote,
             )
     except (ConversionError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
