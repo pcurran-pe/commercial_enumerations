@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from rdkit import Chem
 from rdkit.Chem import AllChem
 
 from dev.rediscovery import prepare_rediscovery, test_rediscovery
@@ -85,6 +86,42 @@ def test_prepare_infers_reaction_specific_synthons_from_legacy_files(tmp_path):
     assert [row["code"] for row in roles] == ["10", "20"]
     assert all("[*:1]" in row["synthon"] for row in roles)
     assert "Cl" not in roles[1]["synthon"]
+
+
+def test_inferred_synthon_keeps_product_aromaticity_off_open_bonds():
+    reaction_smarts = (
+        "[N&H2:1][c:2][c:3][C:4]=O."
+        "[C:5](=O)[C&H2:6][C:7](=[O:9])[N:8]>>"
+        "[n&H0:1]1[c:2][c:3][c:4][c:6]"
+        "(-,:[C:7](=[O:9])[N:8])[c:5]1"
+    )
+    reactants = (
+        (0, "COc1ccc(N)c(C(C)=O)c1OC"),
+        (1, "CC(=O)CC(=O)N"),
+    )
+    for position, reactant_smiles in reactants:
+        prepared = prepare_rediscovery.wuxi_converter.prepare_synthon_reaction(
+            reaction_smarts, position, "Friedlander regression test"
+        )
+        reactant = Chem.MolFromSmiles(reactant_smiles)
+        synthons = prepare_rediscovery.wuxi_converter.reactant_synthons(
+            reactant, prepared, "Friedlander regression test"
+        )
+
+        assert synthons
+        for smiles in synthons:
+            synthon = Chem.MolFromSmiles(smiles)
+            assert synthon is not None
+            dummy_atoms = [
+                atom for atom in synthon.GetAtoms()
+                if atom.GetAtomicNum() == 0
+            ]
+            assert len(dummy_atoms) == 2
+            assert all(
+                bond.GetBondType() == Chem.BondType.SINGLE
+                for atom in dummy_atoms
+                for bond in atom.GetBonds()
+            )
 
 
 def test_assignments_cover_every_fragment_with_more_roles_than_fragments():

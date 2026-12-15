@@ -239,6 +239,12 @@ def reactant_synthons(molecule, prepared, source):
                 match[first_template_atom], match[second_template_atom]
             )
             if bond is not None:
+                # Product aromaticity can depend on a ring that is only closed
+                # after this synthon is joined to another reactant.  Marking an
+                # open-chain bond aromatic makes the isolated synthon invalid
+                # in RDKit, so retain its reactant bond type here.
+                if bond_type == Chem.BondType.AROMATIC and not bond.IsInRing():
+                    continue
                 bond.SetBondType(bond_type)
         for attachment_number, (template_atom, bond_type) in enumerate(
             prepared["attachments"], 1
@@ -251,7 +257,17 @@ def reactant_synthons(molecule, prepared, source):
             dummy = Chem.Atom(0)
             dummy.SetAtomMapNum(attachment_number)
             dummy_index = editable.AddAtom(dummy)
-            editable.AddBond(match[template_atom], dummy_index, bond_type)
+            # A bond to a dummy atom cannot be part of the product ring in an
+            # isolated synthon.  Use a single attachment bond when the product
+            # bond becomes aromatic after reactant assembly.
+            attachment_bond_type = (
+                Chem.BondType.SINGLE
+                if bond_type == Chem.BondType.AROMATIC
+                else bond_type
+            )
+            editable.AddBond(
+                match[template_atom], dummy_index, attachment_bond_type
+            )
         for atom_index in sorted(
             (match[index] for index in prepared["leaving_atoms"]), reverse=True
         ):
