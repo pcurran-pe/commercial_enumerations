@@ -81,13 +81,18 @@ class FragmentFeaturesTest(unittest.TestCase):
                 return atfp_path
 
             fake_sybyl = np.zeros((2, 25), dtype=np.int8)
-            with mock.patch.object(features, "run_chemsailor", side_effect=fake_chemsailor), \
+            chemsailor_patch = mock.patch.object(
+                features, "run_chemsailor", side_effect=fake_chemsailor
+            )
+            with chemsailor_patch as run_chemsailor, \
                     mock.patch.object(features.arthor, "build_database", side_effect=fake_arthor), \
                     mock.patch.object(features.arthor, "version", return_value="smi2atfp v3.4.7"), \
                     mock.patch.object(features, "generate_sybyl_features", return_value=fake_sybyl):
                 cfs = features.build_features(reactants, root / "features", workers=1)
+                features.build_features(reactants, root / "features", workers=1)
 
             self.assertTrue(cfs.is_file())
+            self.assertEqual(run_chemsailor.call_count, 1)
             self.assertEqual(
                 [record[1] for record in features.read_cfs(cfs)],
                 ["N[*:1]", "C[*:1]"],

@@ -207,8 +207,20 @@ def build_features(reactants_path, outdir, command="genCSfeats.py", workers=None
 
     input_path = outdir / "reactants.atm_map.smi"
     write_feature_input(input_path, synthons)
-    cfs_path = run_chemsailor(input_path, command)
-    order_cfs_records(read_cfs(cfs_path), synthons)
+    cfs_path = input_path.with_suffix(".cfs")
+    if cfs_path.is_file():
+        try:
+            order_cfs_records(read_cfs(cfs_path), synthons)
+        except RuntimeError as exc:
+            raise RuntimeError(
+                "Existing ChemSailor features do not match the current "
+                "reactants; remove %s to regenerate them: %s" %
+                (cfs_path, exc)
+            ) from exc
+        print("Reusing existing ChemSailor features: %s" % cfs_path)
+    else:
+        cfs_path = run_chemsailor(input_path, command)
+        order_cfs_records(read_cfs(cfs_path), synthons)
 
     arthor_smiles_path = outdir / "reactants.arthor.smi"
     write_arthor_input(arthor_smiles_path, synthons)

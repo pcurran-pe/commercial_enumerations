@@ -54,10 +54,10 @@ def build_database(smiles_path, atfp_path, jobs=8,
 
 
 def query_smiles(smiles):
-    """Escape mapped wildcard atoms using the syntax accepted by atfpsim."""
+    """Return mapped wildcard atoms using literal SMILES syntax for argv."""
     return re.sub(
-        r"\[\*:(\d+)\]",
-        lambda match: r"[\*:%s]" % match.group(1),
+        r"\[\\\*:(\d+)\]",
+        lambda match: "[*:%s]" % match.group(1),
         smiles,
     )
 
