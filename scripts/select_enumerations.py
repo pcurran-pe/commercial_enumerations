@@ -7,10 +7,19 @@ import hashlib
 import itertools
 import json
 import operator
+import os
 import sys
 from collections import defaultdict
 from functools import reduce
 from pathlib import Path
+
+# Keep the native protobuf load order compatible with the production
+# TensorFlow/RDKit environment used by ChemSailor.
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+try:
+    import tensorflow as _tensorflow  # noqa: F401
+except ImportError:
+    _tensorflow = None
 
 import numpy as np
 from rdkit import Chem

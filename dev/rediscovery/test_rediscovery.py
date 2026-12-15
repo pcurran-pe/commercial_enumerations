@@ -7,11 +7,21 @@ import hashlib
 import heapq
 import itertools
 import json
+import os
 import sqlite3
 import sys
 import time
 from collections import defaultdict
 from pathlib import Path
+
+# The server RDKit and TensorFlow builds both load native protobuf code.  Load
+# TensorFlow first, as target2pop does, to avoid duplicate descriptor
+# registration when ChemSailor is initialised later in the scoring run.
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+try:
+    import tensorflow as _tensorflow  # noqa: F401
+except ImportError:
+    _tensorflow = None
 
 import numpy as np
 from rdkit import Chem
