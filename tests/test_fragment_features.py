@@ -18,6 +18,30 @@ from fragment import features
 
 
 class FragmentFeaturesTest(unittest.TestCase):
+    def test_chemsailor_can_run_through_a_specific_python(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            input_path = Path(temporary_directory) / "test.smi"
+            input_path.write_text("C\tC\t0\n", encoding="utf-8")
+            input_path.with_suffix(".cfs").write_bytes(b"features")
+
+            with mock.patch.object(features.subprocess, "run") as run:
+                features.run_chemsailor(
+                    input_path,
+                    ("/env/p37/bin/python", "/production/genCSfeats.py"),
+                )
+
+            run.assert_called_once_with(
+                [
+                    "/env/p37/bin/python",
+                    "/production/genCSfeats.py",
+                    "-m",
+                    str(input_path.resolve()),
+                    "-r",
+                ],
+                cwd=str(input_path.parent),
+                check=True,
+            )
+
     def test_attachment_labels_are_normalised_in_left_to_right_order(self):
         self.assertEqual(
             features.attachment_map_smiles("C[2*].N[1*]"),

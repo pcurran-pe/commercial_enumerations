@@ -39,7 +39,6 @@ feature_workers="$(cap_workers FEATURE_WORKERS "${FEATURE_WORKERS:-8}")"
 conversion_workers="$(cap_workers CONVERSION_WORKERS "${CONVERSION_WORKERS:-8}")"
 arthor_dir="${ARTHOR_DIR:-/opt/nextmove/arthor}"
 arthor_jobs="$(cap_workers ARTHOR_JOBS "${ARTHOR_JOBS:-8}")"
-gen_cs_command="${GEN_CS_COMMAND:-genCSfeats.py}"
 
 mkdir -p \
     "$raw_root/wuxi" \
@@ -52,13 +51,19 @@ echo "Versioned enumerations: $enumeration_root"
 echo "Python: $python_bin"
 echo "Generating ChemSailor, SYBYL and Arthor features"
 
-exec "$python_bin" "$repo_root/scripts/ingest_data.py" \
-    --raw-root "$raw_root" \
-    --outdir "$enumeration_root" \
-    --versioned-layout \
-    --generate-fragment-features \
-    --gen-cs-command "$gen_cs_command" \
-    --feature-workers "$feature_workers" \
-    --conversion-workers "$conversion_workers" \
-    --arthor-dir "$arthor_dir" \
+args=(
+    --raw-root "$raw_root"
+    --outdir "$enumeration_root"
+    --versioned-layout
+    --generate-fragment-features
+    --feature-workers "$feature_workers"
+    --conversion-workers "$conversion_workers"
+    --arthor-dir "$arthor_dir"
     --arthor-jobs "$arthor_jobs"
+)
+
+if [[ -n "${GEN_CS_COMMAND:-}" ]]; then
+    args+=(--gen-cs-command "$GEN_CS_COMMAND")
+fi
+
+exec "$python_bin" "$repo_root/scripts/ingest_data.py" "${args[@]}"

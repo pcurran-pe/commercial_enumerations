@@ -35,6 +35,9 @@ from utils import (  # noqa: E402
 
 
 LOG = logging.getLogger("ingest_data")
+P37_PYTHON = "/usr/local/src/anaconda2/envs/p37env/bin/python3"
+GEN_CS_SCRIPT = "/opt/pharmenable/Production/genCSfeats.py"
+DEFAULT_GEN_CS_COMMAND = (P37_PYTHON, GEN_CS_SCRIPT)
 SUMMARY_COLUMNS = (
     "provider",
     "reaction_count",
@@ -268,7 +271,7 @@ def write_otava_reactant_index(output_dir):
 
 
 def process_versioned(raw_root, output_root, generate_features=True,
-                      gen_cs_command="genCSfeats.py", feature_workers=None,
+                      gen_cs_command=DEFAULT_GEN_CS_COMMAND, feature_workers=None,
                       arthor_dir=arthor.DEFAULT_ARTHOR_DIR, arthor_jobs=8,
                       conversion_workers=None):
     """Process every discovered provider version into provider/version outputs."""
@@ -405,7 +408,7 @@ def register_otava(input_dir, output_dir, written, registry_dir):
 
 def process_all(raw_root, output_root, wuxi_only=False, chemspace_only=False,
                 generate_features=False,
-                gen_cs_command="genCSfeats.py", feature_workers=None,
+                gen_cs_command=DEFAULT_GEN_CS_COMMAND, feature_workers=None,
                 arthor_dir=arthor.DEFAULT_ARTHOR_DIR, arthor_jobs=8,
                 conversion_workers=None):
     raw_root = Path(raw_root).resolve()
@@ -521,12 +524,19 @@ def main():
         action="store_true",
         help="Discover provider versions and write <provider>/<YYYYMM> outputs",
     )
-    parser.add_argument("--gen-cs-command", default="genCSfeats.py")
+    parser.add_argument(
+        "--gen-cs-command",
+        help=(
+            "Override the ChemSailor executable; by default genCSfeats.py is "
+            "run through the p37env Python interpreter"
+        ),
+    )
     parser.add_argument("--feature-workers", type=int)
     parser.add_argument("--conversion-workers", type=int)
     parser.add_argument("--arthor-dir", type=Path, default=arthor.DEFAULT_ARTHOR_DIR)
     parser.add_argument("--arthor-jobs", type=int, default=8)
     args = parser.parse_args()
+    gen_cs_command = args.gen_cs_command or DEFAULT_GEN_CS_COMMAND
     logging.basicConfig(
         level=getattr(logging, args.log_level),
         format="%(asctime)s %(levelname)s %(message)s",
@@ -543,7 +553,7 @@ def main():
                 args.raw_root,
                 args.outdir,
                 generate_features=args.generate_fragment_features,
-                gen_cs_command=args.gen_cs_command,
+                gen_cs_command=gen_cs_command,
                 feature_workers=args.feature_workers,
                 arthor_dir=args.arthor_dir,
                 arthor_jobs=args.arthor_jobs,
@@ -554,7 +564,7 @@ def main():
             features.build_features(
                 args.outdir / provider / "reactants.tsv",
                 args.outdir / provider / "features",
-                command=args.gen_cs_command,
+                command=gen_cs_command,
                 workers=args.feature_workers,
                 arthor_dir=args.arthor_dir,
                 arthor_jobs=args.arthor_jobs,
@@ -566,7 +576,7 @@ def main():
                 wuxi_only=args.wuxi_only,
                 chemspace_only=args.chemspace_only,
                 generate_features=args.generate_fragment_features,
-                gen_cs_command=args.gen_cs_command,
+                gen_cs_command=gen_cs_command,
                 feature_workers=args.feature_workers,
                 arthor_dir=args.arthor_dir,
                 arthor_jobs=args.arthor_jobs,

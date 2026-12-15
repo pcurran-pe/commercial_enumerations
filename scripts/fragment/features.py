@@ -82,7 +82,11 @@ def write_feature_input(path, synthons):
 
 
 def run_chemsailor(input_path, command):
-    args = [command, "-m", str(input_path.resolve()), "-r"]
+    if isinstance(command, (tuple, list)):
+        args = list(command)
+    else:
+        args = [command]
+    args.extend(["-m", str(input_path.resolve()), "-r"])
     print("Running: %s" % " ".join(args))
     subprocess.run(args, cwd=str(input_path.parent), check=True)
     cfs_path = input_path.with_suffix(".cfs")
