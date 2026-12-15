@@ -652,7 +652,7 @@ def write_part1_gapars(group, output_root, reactant_sizes):
         )
 
     config_path = output_root / f"{group['enumeration_id']}_gapars.new"
-    config_path.write_text("\n".join(lines), encoding="utf-8", newline="")
+    config_path.write_text("\n".join(lines), encoding="utf-8")
     return config_path, part1_enumeration_size(group, reactant_sizes)
 
 
@@ -882,7 +882,7 @@ def write_multistep_gapars(group, output_root, library, group_number, reactant_s
         )
 
     config_path = output_root / f"{group['enumeration_id']}_gapars.new"
-    config_path.write_text("\n".join(lines), encoding="utf-8", newline="")
+    config_path.write_text("\n".join(lines), encoding="utf-8")
     size = len(group["cores"]) * sum(
         reactant_sizes[(1, sequence["step1_bb"])]
         * reactant_sizes[(2, sequence["step2_bb"])]

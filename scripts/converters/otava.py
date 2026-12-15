@@ -175,7 +175,7 @@ def convert(input_dir, output_dir, definition_name=None):
         raise ConversionError("--definition-name must be a filename, not a path")
 
     config_path = output_dir / definition_name
-    config_path.write_text("\n".join(config), encoding="utf-8", newline="")
+    config_path.write_text("\n".join(config), encoding="utf-8")
     written.append(config_path)
     return tuple(written)
 

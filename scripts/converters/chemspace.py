@@ -409,7 +409,7 @@ def write_configs(output_root, reactions, counts):
             "",
         ])
         config_path = output_root / (enum_id + "_gapars.new")
-        config_path.write_text("\n".join(lines), encoding="utf-8", newline="")
+        config_path.write_text("\n".join(lines), encoding="utf-8")
         size = 1
         for role in range(1, reaction["components"] + 1):
             size *= counts[(source_id, role)]
