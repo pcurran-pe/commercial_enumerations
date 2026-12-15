@@ -110,27 +110,34 @@ def order_cfs_records(records, synthons):
 
     feature_indices = {}
     for index, synthon in enumerate(synthons):
-        feature_indices.setdefault(feature_smiles(synthon), []).append(index)
+        for identifier in {synthon, feature_smiles(synthon)}:
+            feature_indices.setdefault(identifier, []).append(index)
     aligned = [None] * len(synthons)
+    assigned = set()
     for output_position, record in enumerate(records):
         if len(record) != 3 or np.asarray(record[2]).size != 128:
             raise RuntimeError(
                 "Invalid ChemSailor record at output position %d" % output_position
             )
-        mapped_smiles = str(record[0])
-        matching_indices = feature_indices.get(mapped_smiles)
+        identifiers = (str(record[0]), str(record[1]))
+        matching_indices = []
+        for identifier in identifiers:
+            for index in feature_indices.get(identifier, ()):
+                if index not in assigned and index not in matching_indices:
+                    matching_indices.append(index)
         if not matching_indices:
             raise RuntimeError(
-                "ChemSailor returned unknown mapped SMILES at output position "
-                "%d: %s" % (output_position, mapped_smiles)
+                "ChemSailor returned unknown SMILES at output position %d: "
+                "%s / %s" % (output_position, identifiers[0], identifiers[1])
             )
-        feature_index = matching_indices.pop(0)
+        feature_index = matching_indices[0]
         if aligned[feature_index] is not None:
             raise RuntimeError(
-                "ChemSailor returned duplicate mapped SMILES for feature_index %d" %
+                "ChemSailor returned duplicate SMILES for feature_index %d" %
                 feature_index
             )
         aligned[feature_index] = record
+        assigned.add(feature_index)
 
     missing = [index for index, record in enumerate(aligned) if record is None]
     if missing:

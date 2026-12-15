@@ -41,12 +41,17 @@ class FragmentFeaturesTest(unittest.TestCase):
     def test_cfs_alignment_uses_normalised_mapped_smiles(self):
         synthon = "C([*:2])N[*:1]"
         mapped_smiles = "C([*:1])N[*:2]"
-        record = (mapped_smiles, mapped_smiles, np.ones(128))
-
-        self.assertEqual(
-            features.order_cfs_records([record], [synthon]),
-            [record],
+        records = (
+            (mapped_smiles, mapped_smiles, np.ones(128)),
+            (synthon, mapped_smiles, np.ones(128)),
         )
+
+        for record in records:
+            with self.subTest(record=record[:2]):
+                self.assertEqual(
+                    features.order_cfs_records([record], [synthon]),
+                    [record],
+                )
 
     def test_builds_aligned_feature_files(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
