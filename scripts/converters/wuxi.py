@@ -239,11 +239,12 @@ def reactant_synthons(molecule, prepared, source):
                 match[first_template_atom], match[second_template_atom]
             )
             if bond is not None:
-                # Product aromaticity can depend on a ring that is only closed
-                # after this synthon is joined to another reactant.  Marking an
-                # open-chain bond aromatic makes the isolated synthon invalid
-                # in RDKit, so retain its reactant bond type here.
-                if bond_type == Chem.BondType.AROMATIC and not bond.IsInRing():
+                # Product aromaticity can depend on a ring that is only formed
+                # after this synthon is joined to another reactant.  Even when
+                # the reactant bond is in a different, non-aromatic ring,
+                # marking it aromatic can make the isolated synthon impossible
+                # to kekulize.  Preserve every non-aromatic reactant bond.
+                if bond_type == Chem.BondType.AROMATIC and not bond.GetIsAromatic():
                     continue
                 bond.SetBondType(bond_type)
         for attachment_number, (template_atom, bond_type) in enumerate(

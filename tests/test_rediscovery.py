@@ -97,6 +97,15 @@ def test_inferred_synthon_keeps_product_aromaticity_off_open_bonds():
     )
     reactants = (
         (0, "COc1ccc(N)c(C(C)=O)c1OC"),
+        (0, "Nc1ncccc1C(=O)c1ccc(F)cc1"),
+        (0, "Nc1ncccc1C(=O)c1cc(F)cc(F)c1"),
+        (0, "COc1ccc(N)c(C(=O)c2ccccc2)c1"),
+        (0, "Nc1cc(Cl)ccc1C(=O)c1ccc(F)cc1"),
+        (0, "Cc1cccc(N)c1C(=O)c1ccccc1"),
+        (0, "Nc1ncc(Cl)cc1C(=O)Cc1cccc(F)c1"),
+        (0, "Nc1ncccc1C(=O)c1cccc(Cl)c1"),
+        (0, "Nc1ccccc1C(=O)C1CC1"),
+        (0, "Nc1cccc2c1C(=O)CC2"),
         (1, "CC(=O)CC(=O)N"),
     )
     for position, reactant_smiles in reactants:
