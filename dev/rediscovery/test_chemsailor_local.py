@@ -77,13 +77,14 @@ def main():
     records = features.read_cfs(cfs_path)
     cfs_bytes = cfs_path.read_bytes()
     feature_indices = {
-        synthon: index for index, synthon in enumerate(expected_synthons)
+        features.feature_smiles(synthon): index
+        for index, synthon in enumerate(expected_synthons)
     }
-    raw_indices = [feature_indices.get(str(record[1])) for record in records]
+    raw_indices = [feature_indices.get(str(record[0])) for record in records]
     print("Raw ChemSailor feature-index order: %s" % raw_indices)
     aligned_records = features.order_cfs_records(records, expected_synthons)
     aligned_indices = [
-        feature_indices.get(str(record[1]))
+        feature_indices.get(str(record[0]))
         for record in aligned_records
     ]
     if aligned_indices != list(range(len(lines))):

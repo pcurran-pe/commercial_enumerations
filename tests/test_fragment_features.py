@@ -38,6 +38,16 @@ class FragmentFeaturesTest(unittest.TestCase):
     def test_ordinary_building_block_is_retained_for_features(self):
         self.assertEqual(features.feature_smiles("CC(=O)O"), "CC(=O)O")
 
+    def test_cfs_alignment_uses_normalised_mapped_smiles(self):
+        synthon = "C([*:2])N[*:1]"
+        mapped_smiles = "C([*:1])N[*:2]"
+        record = (mapped_smiles, mapped_smiles, np.ones(128))
+
+        self.assertEqual(
+            features.order_cfs_records([record], [synthon]),
+            [record],
+        )
+
     def test_builds_aligned_feature_files(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

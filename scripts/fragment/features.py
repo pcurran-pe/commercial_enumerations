@@ -108,25 +108,26 @@ def order_cfs_records(records, synthons):
         raise RuntimeError("ChemSailor rows (%d) do not match synthons (%d)" %
                            (len(records), len(synthons)))
 
-    feature_indices = {synthon: index for index, synthon in enumerate(synthons)}
-    if len(feature_indices) != len(synthons):
-        raise RuntimeError("Expected unique synthons for ChemSailor alignment")
+    feature_indices = {}
+    for index, synthon in enumerate(synthons):
+        feature_indices.setdefault(feature_smiles(synthon), []).append(index)
     aligned = [None] * len(synthons)
     for output_position, record in enumerate(records):
         if len(record) != 3 or np.asarray(record[2]).size != 128:
             raise RuntimeError(
                 "Invalid ChemSailor record at output position %d" % output_position
             )
-        synthon = str(record[1])
-        feature_index = feature_indices.get(synthon)
-        if feature_index is None:
+        mapped_smiles = str(record[0])
+        matching_indices = feature_indices.get(mapped_smiles)
+        if not matching_indices:
             raise RuntimeError(
-                "ChemSailor returned an unknown synthon at output position %d: %s" %
-                (output_position, synthon)
+                "ChemSailor returned unknown mapped SMILES at output position "
+                "%d: %s" % (output_position, mapped_smiles)
             )
+        feature_index = matching_indices.pop(0)
         if aligned[feature_index] is not None:
             raise RuntimeError(
-                "ChemSailor returned duplicate synthon for feature_index %d" %
+                "ChemSailor returned duplicate mapped SMILES for feature_index %d" %
                 feature_index
             )
         aligned[feature_index] = record
