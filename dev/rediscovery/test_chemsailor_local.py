@@ -75,16 +75,24 @@ def main():
         raise RuntimeError("ChemSailor did not create %s" % cfs_path)
 
     records = features.read_cfs(cfs_path)
-    raw_indices = [int(record[0]) for record in records]
+    cfs_bytes = cfs_path.read_bytes()
+    feature_indices = {
+        synthon: index for index, synthon in enumerate(expected_synthons)
+    }
+    raw_indices = [feature_indices.get(str(record[1])) for record in records]
     print("Raw ChemSailor feature-index order: %s" % raw_indices)
-    features.align_cfs_records(cfs_path, records, expected_synthons)
+    aligned_records = features.order_cfs_records(records, expected_synthons)
     aligned_indices = [
-        int(record[0]) for record in features.read_cfs(cfs_path)
+        feature_indices.get(str(record[1]))
+        for record in aligned_records
     ]
     if aligned_indices != list(range(len(lines))):
         raise RuntimeError("aligned CFS indices are not contiguous")
+    if cfs_path.read_bytes() != cfs_bytes:
+        raise RuntimeError("CFS file was unexpectedly modified during validation")
 
-    print("PASS: validated %d local ChemSailor rows" % len(lines))
+    print("PASS: validated %d local ChemSailor rows without rewriting CFS" %
+          len(lines))
     print(cfs_path)
 
 

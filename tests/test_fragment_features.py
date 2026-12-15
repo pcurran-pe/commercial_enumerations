@@ -57,8 +57,8 @@ class FragmentFeaturesTest(unittest.TestCase):
             def fake_chemsailor(input_path, command):
                 output = input_path.with_suffix(".cfs")
                 with output.open("wb") as handle:
-                    for index, synthon in ((1, "N[*:1]"), (0, "C[*:1]")):
-                        pickle.dump((str(index), synthon, np.ones(128)), handle)
+                    for synthon in ("N[*:1]", "C[*:1]"):
+                        pickle.dump((synthon, synthon, np.ones(128)), handle)
                 return output
 
             def fake_arthor(smiles_path, atfp_path, jobs, arthor_dir):
@@ -75,6 +75,14 @@ class FragmentFeaturesTest(unittest.TestCase):
             self.assertTrue(cfs.is_file())
             self.assertEqual(
                 [record[1] for record in features.read_cfs(cfs)],
+                ["N[*:1]", "C[*:1]"],
+            )
+            self.assertEqual(
+                [
+                    record[1] for record in features.order_cfs_records(
+                        features.read_cfs(cfs), ["C[*:1]", "N[*:1]"]
+                    )
+                ],
                 ["C[*:1]", "N[*:1]"],
             )
             self.assertTrue((root / "features" / "reactants.atfp").is_file())

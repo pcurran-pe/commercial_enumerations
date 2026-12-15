@@ -13,7 +13,11 @@ from rdkit import Chem, DataStructs
 from rdkit.Chem import AllChem
 
 from . import arthor
-from .features import attachment_map_smiles
+from .features import (
+    attachment_map_smiles,
+    order_cfs_records,
+    read_unique_synthons,
+)
 
 
 SYBYL_ORDER = ["0", "H", "R", "A", "D", "N", "P", "X"]
@@ -125,6 +129,9 @@ class FragmentSimilarity(object):
         if not self.feature_db.is_file():
             raise RuntimeError("Feature database not found: %s" % self.feature_db)
         records = read_cfs(self.feature_db)
+        if reactants_path is not None:
+            synthons = read_unique_synthons(Path(reactants_path))
+            records = order_cfs_records(records, synthons)
         self.smiles = [str(record[1]) for record in records]
         self.embeddings = np.asarray([record[2] for record in records], dtype=np.float32)
         sybyl_path = self.feature_db.with_suffix(".sybyl.npy")
