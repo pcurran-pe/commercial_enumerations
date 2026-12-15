@@ -1,0 +1,9 @@
+method	target_found	target_unique_product_rank	combinations_enumerated	valid_products	unique_products	reaction_failures	duplicate_products	target_reactant_codes	full_role_ranks	best_fragmentation	runtime_seconds	target_inchikey	role_top_k	proxy_pool
+ecfp4	False		100000	100000	69068	0	30932		{}		166.16	AAOVKJBEBIDNHE-UHFFFAOYSA-N	1000	100000
+sybyl	False		100000	100000	71515	0	28485		{}		142.92	AAOVKJBEBIDNHE-UHFFFAOYSA-N	1000	100000
+wecfp4	False		100000	100000	62292	0	37708		{}		283.61	AAOVKJBEBIDNHE-UHFFFAOYSA-N	1000	100000
+chemsailor	False		100000	100000	77621	0	22379		{}		137.26	AAOVKJBEBIDNHE-UHFFFAOYSA-N	1000	100000
+balanced	False		100000	100000	65101	0	34899		{}		249.92	AAOVKJBEBIDNHE-UHFFFAOYSA-N	1000	100000
+rank_fusion	False		100000	100000	91675	0	8325		{}		152.65	AAOVKJBEBIDNHE-UHFFFAOYSA-N	1000	100000
+proxy_sim	False		100000	100000	75354	0	24646		{}		1830.33	AAOVKJBEBIDNHE-UHFFFAOYSA-N	1000	100000
+combined_proxy	False		100000	100000	69275	0	30725		{}		1790.26	AAOVKJBEBIDNHE-UHFFFAOYSA-N	1000	100000

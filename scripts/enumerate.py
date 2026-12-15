@@ -17,6 +17,30 @@ from rdkit.Chem import inchi
 LOG = logging.getLogger("enumerate")
 
 
+def clear_orphan_product_atom_maps(reaction, source):
+    """Clear product map numbers that do not identify a reactant atom."""
+    reactant_maps = {
+        atom.GetAtomMapNum()
+        for position in range(reaction.GetNumReactantTemplates())
+        for atom in reaction.GetReactantTemplate(position).GetAtoms()
+        if atom.GetAtomMapNum()
+    }
+    cleared = set()
+    for position in range(reaction.GetNumProductTemplates()):
+        for atom in reaction.GetProductTemplate(position).GetAtoms():
+            atom_map = atom.GetAtomMapNum()
+            if atom_map and atom_map not in reactant_maps:
+                atom.SetAtomMapNum(0)
+                cleared.add(atom_map)
+    if cleared:
+        LOG.info(
+            "%s: treating product-only atom maps %s as newly created atoms",
+            source,
+            ",".join(map(str, sorted(cleared))),
+        )
+    return cleared
+
+
 def parse_config(config_path):
     """Read reactant files, fixed reactants and reaction sequences."""
     reactant_files = {}
@@ -64,6 +88,9 @@ def parse_config(config_path):
                     raise ValueError(
                         f"{config_path}:{line_number}: invalid reaction SMARTS"
                     )
+                clear_orphan_product_atom_maps(
+                    reaction, f"{config_path}:{line_number} {reaction_name!r}"
+                )
                 if reaction.GetNumReactantTemplates() != len(roles):
                     raise ValueError(
                         f"{config_path}:{line_number}: SMARTS expects "

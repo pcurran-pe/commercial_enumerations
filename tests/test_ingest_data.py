@@ -11,6 +11,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import ingest_data
+
 RAW_ROOT = ROOT / "data" / "raw"
 WORKFLOW = ROOT / "workflows" / "process_raw_inputs.sh"
 
@@ -21,6 +24,37 @@ def read_tsv(path):
 
 
 class IngestDataTest(unittest.TestCase):
+    def test_discovers_provider_specific_versions(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            raw_root = Path(temporary_directory) / "raw"
+            (raw_root / "wuxi" / "202612" /
+             "WuXi_Virtual_Library_Raw_Data").mkdir(parents=True)
+            (raw_root / "otava" / "202612").mkdir(parents=True)
+            (raw_root / "otava" / "202612" / "reaction.zip").write_bytes(b"")
+            (raw_root / "chemspace").mkdir(parents=True)
+            chemspace = raw_root / "chemspace" / "2026-01_Freedom_5 .zip"
+            chemspace.write_bytes(b"")
+
+            discovered = ingest_data.discover_versioned_inputs(raw_root)
+
+            self.assertEqual(list(discovered["wuxi"]), ["202612"])
+            self.assertEqual(list(discovered["otava"]), ["202612"])
+            self.assertEqual(
+                discovered["chemspace"], {"202601": [chemspace.resolve()]}
+            )
+
+    def test_chemspace_version_requires_valid_year_month(self):
+        self.assertEqual(
+            ingest_data.chemspace_archive_version("2026-01_Freedom.zip"),
+            "202601",
+        )
+        self.assertIsNone(
+            ingest_data.chemspace_archive_version("2026-13_Freedom.zip")
+        )
+        self.assertIsNone(
+            ingest_data.chemspace_archive_version("Freedom.zip")
+        )
+
     def test_ingests_all_raw_providers(self):
         if not (RAW_ROOT / "wuxi" / "WuXi_Virtual_Library_Raw_Data").is_dir():
             self.skipTest("Ignored WuXi raw data is not present")

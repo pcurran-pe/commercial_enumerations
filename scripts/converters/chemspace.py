@@ -418,8 +418,10 @@ def write_configs(output_root, reactions, counts):
     return tuple(written), sizes
 
 
-def update_registries(output_root, reactions, sizes):
-    registry_dir = Path(output_root).parent
+def update_registries(output_root, reactions, sizes, registry_dir=None):
+    registry_dir = (
+        Path(registry_dir) if registry_dir is not None else Path(output_root).parent
+    )
     reactions_path = registry_dir / "reactions.tsv"
     reaction_rows = read_tsv(reactions_path, REACTION_COLUMNS)
     reaction_rows = [
@@ -453,7 +455,7 @@ def update_registries(output_root, reactions, sizes):
     return manifest_path, reactions_path
 
 
-def convert(archive_path, output_root, workers=None):
+def convert(archive_path, output_root, workers=None, registry_dir=None):
     archive_path = Path(archive_path).resolve()
     output_root = Path(output_root).resolve()
     if not archive_path.is_file():
@@ -471,7 +473,9 @@ def convert(archive_path, output_root, workers=None):
         archive_path, output_root, conversions
     )
     config_paths, sizes = write_configs(output_root, reactions, counts)
-    manifest_path, reactions_path = update_registries(output_root, reactions, sizes)
+    manifest_path, reactions_path = update_registries(
+        output_root, reactions, sizes, registry_dir=registry_dir
+    )
     LOG.info(
         "Converted Chemspace %s: %d enumerations, %d unique features",
         LIBRARY, len(reactions), feature_count,

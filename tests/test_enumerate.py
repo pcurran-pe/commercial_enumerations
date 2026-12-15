@@ -64,6 +64,31 @@ class EnumerateTest(unittest.TestCase):
             ["r1", "r2", "r1"],
         )
 
+    def test_product_only_atom_map_is_cleared(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            directory = Path(temporary_directory)
+            (directory / "reactants.smi").write_text(
+                "SMILES\tcode\nC\t1\n", encoding="utf-8"
+            )
+            config = directory / "mapped_product.new"
+            config.write_text(
+                "# Reactant\n"
+                "r1:\treactants.smi\n\n"
+                "# Fixed\n\n"
+                "# Reaction Sequence 1\n"
+                "R1:\tcreate chlorine\t[C:1]>>[C:1][Cl:6]\tr1:p1\n",
+                encoding="utf-8",
+            )
+
+            _, _, sequences = enumerate_script.parse_config(config)
+            reaction = sequences[0]["steps"][0][1]
+            product_maps = [
+                atom.GetAtomMapNum()
+                for atom in reaction.GetProductTemplate(0).GetAtoms()
+            ]
+
+            self.assertEqual(product_maps, [1, 0])
+
 
 if __name__ == "__main__":
     unittest.main()

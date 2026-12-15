@@ -11,6 +11,7 @@ import os
 import sqlite3
 import sys
 import time
+import warnings
 from collections import defaultdict
 from pathlib import Path
 
@@ -18,6 +19,11 @@ from pathlib import Path
 # TensorFlow first, as target2pop does, to avoid duplicate descriptor
 # registration when ChemSailor is initialised later in the scoring run.
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+warnings.filterwarnings(
+    "ignore",
+    category=FutureWarning,
+    message=r"Passing \(type, 1\) or '1type' as a synonym of type is deprecated.*",
+)
 try:
     import tensorflow as _tensorflow  # noqa: F401
 except ImportError:

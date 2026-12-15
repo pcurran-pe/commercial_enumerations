@@ -9,6 +9,7 @@ import json
 import operator
 import os
 import sys
+import warnings
 from collections import defaultdict
 from functools import reduce
 from pathlib import Path
@@ -16,6 +17,11 @@ from pathlib import Path
 # Keep the native protobuf load order compatible with the production
 # TensorFlow/RDKit environment used by ChemSailor.
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+warnings.filterwarnings(
+    "ignore",
+    category=FutureWarning,
+    message=r"Passing \(type, 1\) or '1type' as a synonym of type is deprecated.*",
+)
 try:
     import tensorflow as _tensorflow  # noqa: F401
 except ImportError:

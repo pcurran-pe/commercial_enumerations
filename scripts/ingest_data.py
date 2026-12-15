@@ -2,10 +2,14 @@
 """Convert all supported raw vendor inputs into enumeration files."""
 
 import argparse
+import csv
 import json
 import logging
 import operator
+import re
 import sys
+import tempfile
+import zipfile
 from functools import reduce
 from pathlib import Path
 
@@ -37,6 +41,8 @@ SUMMARY_COLUMNS = (
     "enumeration_file_count",
     "total_possible_molecules",
 )
+VERSION_RE = re.compile(r"^\d{6}$")
+CHEMSPACE_VERSION_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})(?!\d)")
 
 
 def product(values):
@@ -173,6 +179,185 @@ def write_summary(output_root):
     summary_path = output_root / "summary.tsv"
     write_tsv(summary_path, SUMMARY_COLUMNS, summary_rows)
     return summary_path
+
+
+def chemspace_archive_version(path):
+    match = CHEMSPACE_VERSION_RE.search(Path(path).name)
+    if not match:
+        return None
+    year, month = match.groups()
+    if not 1 <= int(month) <= 12:
+        return None
+    return year + month
+
+
+def discover_versioned_inputs(raw_root):
+    """Return provider inputs grouped by their provider-specific YYYYMM version."""
+    raw_root = Path(raw_root).resolve()
+    discovered = {"wuxi": {}, "chemspace": {}, "otava": {}}
+
+    wuxi_root = raw_root / "wuxi"
+    if wuxi_root.is_dir():
+        for version_dir in sorted(wuxi_root.iterdir()):
+            source = version_dir / "WuXi_Virtual_Library_Raw_Data"
+            if VERSION_RE.match(version_dir.name) and source.is_dir():
+                discovered["wuxi"][version_dir.name] = [source]
+
+    chemspace_root = raw_root / "chemspace"
+    if chemspace_root.is_dir():
+        for archive in sorted(chemspace_root.glob("*.zip")):
+            version = chemspace_archive_version(archive)
+            if version is None:
+                LOG.warning("Skipping unversioned Chemspace archive: %s", archive)
+                continue
+            discovered["chemspace"].setdefault(version, []).append(archive)
+        for version_dir in sorted(chemspace_root.iterdir()):
+            if not (version_dir.is_dir() and VERSION_RE.match(version_dir.name)):
+                continue
+            archives = sorted(version_dir.glob("*.zip"))
+            if archives:
+                discovered["chemspace"].setdefault(version_dir.name, []).extend(
+                    archives
+                )
+
+    otava_root = raw_root / "otava"
+    if otava_root.is_dir():
+        for version_dir in sorted(otava_root.iterdir()):
+            if VERSION_RE.match(version_dir.name) and version_dir.is_dir():
+                discovered["otava"][version_dir.name] = [version_dir]
+    return discovered
+
+
+def extract_zip_safely(archive, destination):
+    destination = Path(destination).resolve()
+    with zipfile.ZipFile(str(archive)) as handle:
+        for member in handle.infolist():
+            target = (destination / member.filename).resolve()
+            try:
+                target.relative_to(destination)
+            except ValueError as exc:
+                raise ConversionError(
+                    f"Unsafe path in OTAVA archive {archive}: {member.filename}"
+                ) from exc
+        handle.extractall(str(destination))
+
+
+def write_otava_reactant_index(output_dir):
+    synthons = []
+    seen = set()
+    for path in sorted((Path(output_dir) / "reactants").glob("*.smi")):
+        with path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            if "SMILES_synthon" not in (reader.fieldnames or ()):
+                raise ConversionError(f"Missing SMILES_synthon in {path}")
+            for row in reader:
+                synthon = row["SMILES_synthon"].strip()
+                if synthon and synthon not in seen:
+                    seen.add(synthon)
+                    synthons.append(synthon)
+    if not synthons:
+        raise ConversionError(f"No OTAVA synthons found under {output_dir}")
+    index_path = Path(output_dir) / "reactants.tsv"
+    write_tsv(
+        index_path,
+        ("synthon", "feature_index"),
+        ({"synthon": value, "feature_index": str(index)}
+         for index, value in enumerate(synthons)),
+    )
+    return index_path
+
+
+def process_versioned(raw_root, output_root, generate_features=True,
+                      gen_cs_command="genCSfeats.py", feature_workers=None,
+                      arthor_dir=arthor.DEFAULT_ARTHOR_DIR, arthor_jobs=8,
+                      conversion_workers=None):
+    """Process every discovered provider version into provider/version outputs."""
+    raw_root = Path(raw_root).resolve()
+    output_root = Path(output_root).resolve()
+    discovered = discover_versioned_inputs(raw_root)
+    processed = []
+    registry_dirs = set()
+
+    for provider in ("wuxi", "chemspace", "otava"):
+        if not discovered[provider]:
+            LOG.warning("No versioned %s raw data found under %s", provider,
+                        raw_root / provider)
+
+    for version, sources in sorted(discovered["wuxi"].items()):
+        output_dir = output_root / "wuxi" / version
+        registry_dir = output_root / "registry" / version
+        LOG.info("Processing WuXi %s from %s", version, sources[0])
+        for converter in (wuxi.convert_part1, wuxi.convert_part2, wuxi.convert_part3):
+            converter(sources[0], output_dir, registry_dir=registry_dir)
+        reactants_path = wuxi.write_reactant_index(output_dir)
+        if generate_features:
+            features.build_features(
+                reactants_path, output_dir / "features", command=gen_cs_command,
+                workers=feature_workers, arthor_dir=arthor_dir,
+                arthor_jobs=arthor_jobs,
+            )
+        processed.append(("wuxi", version, output_dir))
+        registry_dirs.add(registry_dir)
+
+    for version, archives in sorted(discovered["chemspace"].items()):
+        if len(archives) != 1:
+            raise ConversionError(
+                f"Expected one Chemspace archive for {version}, found {len(archives)}"
+            )
+        output_dir = output_root / "chemspace" / version
+        registry_dir = output_root / "registry" / version
+        LOG.info("Processing Chemspace %s from %s", version, archives[0])
+        chemspace.convert(
+            archives[0], output_dir, workers=conversion_workers,
+            registry_dir=registry_dir,
+        )
+        if generate_features:
+            features.build_features(
+                output_dir / "reactants.tsv", output_dir / "features",
+                command=gen_cs_command, workers=feature_workers,
+                arthor_dir=arthor_dir, arthor_jobs=arthor_jobs,
+            )
+        processed.append(("chemspace", version, output_dir))
+        registry_dirs.add(registry_dir)
+
+    for version, sources in sorted(discovered["otava"].items()):
+        output_dir = output_root / "otava" / version
+        registry_dir = output_root / "registry" / version
+        with tempfile.TemporaryDirectory(prefix="otava_ingest_") as temporary:
+            staging = Path(temporary)
+            for archive in sorted(sources[0].glob("*.zip")):
+                extract_zip_safely(archive, staging / archive.stem)
+            input_dirs = find_otava_inputs(sources[0]) if list(
+                sources[0].rglob("reactants.txt")
+            ) else []
+            input_dirs += find_otava_inputs(staging) if list(
+                staging.rglob("reactants.txt")
+            ) else []
+            if not input_dirs:
+                LOG.warning("No OTAVA inputs found for version %s", version)
+                continue
+            for input_dir in sorted(set(input_dirs)):
+                written = otava.convert(input_dir, output_dir)
+                register_otava(
+                    input_dir, output_dir, written, registry_dir
+                )
+        reactants_path = write_otava_reactant_index(output_dir)
+        if generate_features:
+            features.build_features(
+                reactants_path, output_dir / "features", command=gen_cs_command,
+                workers=feature_workers, arthor_dir=arthor_dir,
+                arthor_jobs=arthor_jobs,
+            )
+        processed.append(("otava", version, output_dir))
+        registry_dirs.add(registry_dir)
+
+    if not processed:
+        raise ConversionError(f"No provider data was found under {raw_root}")
+    for registry_dir in sorted(registry_dirs):
+        write_summary(registry_dir)
+    for provider, version, output_dir in processed:
+        LOG.info("Processed %s %s -> %s", provider, version, output_dir)
+    return tuple(processed)
 
 
 def register_otava(input_dir, output_dir, written, registry_dir):
@@ -331,6 +516,11 @@ def main():
         action="store_true",
         help="Generate features from an existing wuxi/reactants.tsv",
     )
+    parser.add_argument(
+        "--versioned-layout",
+        action="store_true",
+        help="Discover provider versions and write <provider>/<YYYYMM> outputs",
+    )
     parser.add_argument("--gen-cs-command", default="genCSfeats.py")
     parser.add_argument("--feature-workers", type=int)
     parser.add_argument("--conversion-workers", type=int)
@@ -343,7 +533,23 @@ def main():
     )
 
     try:
-        if args.features_only:
+        if args.versioned_layout:
+            if args.features_only or args.wuxi_only or args.chemspace_only:
+                parser.error(
+                    "--versioned-layout cannot be combined with provider-only or "
+                    "features-only options"
+                )
+            process_versioned(
+                args.raw_root,
+                args.outdir,
+                generate_features=args.generate_fragment_features,
+                gen_cs_command=args.gen_cs_command,
+                feature_workers=args.feature_workers,
+                arthor_dir=args.arthor_dir,
+                arthor_jobs=args.arthor_jobs,
+                conversion_workers=args.conversion_workers,
+            )
+        elif args.features_only:
             provider = "chemspace" if args.chemspace_only else "wuxi"
             features.build_features(
                 args.outdir / provider / "reactants.tsv",

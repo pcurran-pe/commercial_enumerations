@@ -656,7 +656,7 @@ def write_part1_gapars(group, output_root, reactant_sizes):
     return config_path, part1_enumeration_size(group, reactant_sizes)
 
 
-def convert_part1(raw_root, output_root):
+def convert_part1(raw_root, output_root, registry_dir=None):
     raw_root = Path(raw_root).resolve()
     output_root = Path(output_root).resolve()
     part_dir = raw_root / "part1"
@@ -664,7 +664,7 @@ def convert_part1(raw_root, output_root):
     if not reaction_csv.is_file():
         raise ConversionError(f"Reaction CSV was not found: {reaction_csv}")
 
-    registry_dir = output_root.parent
+    registry_dir = Path(registry_dir) if registry_dir is not None else output_root.parent
     manifest_path = registry_dir / "manifest.tsv"
     reactions_path = registry_dir / "reactions.tsv"
     manifest_rows = read_tsv(manifest_path, MANIFEST_COLUMNS)
@@ -891,7 +891,7 @@ def write_multistep_gapars(group, output_root, library, group_number, reactant_s
     return config_path, size
 
 
-def convert_multistep_part(raw_root, output_root, part):
+def convert_multistep_part(raw_root, output_root, part, registry_dir=None):
     raw_root = Path(raw_root).resolve()
     output_root = Path(output_root).resolve()
     library = PART_LIBRARIES[part]
@@ -902,7 +902,7 @@ def convert_multistep_part(raw_root, output_root, part):
         if not path.is_file():
             raise ConversionError(f"Required CSV was not found: {path}")
 
-    registry_dir = output_root.parent
+    registry_dir = Path(registry_dir) if registry_dir is not None else output_root.parent
     manifest_path = registry_dir / "manifest.tsv"
     reactions_path = registry_dir / "reactions.tsv"
     manifest_rows = read_tsv(manifest_path, MANIFEST_COLUMNS)
@@ -1009,12 +1009,16 @@ def convert_multistep_part(raw_root, output_root, part):
     return tuple(written)
 
 
-def convert_part2(raw_root, output_root):
-    return convert_multistep_part(raw_root, output_root, 2)
+def convert_part2(raw_root, output_root, registry_dir=None):
+    return convert_multistep_part(
+        raw_root, output_root, 2, registry_dir=registry_dir
+    )
 
 
-def convert_part3(raw_root, output_root):
-    return convert_multistep_part(raw_root, output_root, 3)
+def convert_part3(raw_root, output_root, registry_dir=None):
+    return convert_multistep_part(
+        raw_root, output_root, 3, registry_dir=registry_dir
+    )
 
 
 def main():
