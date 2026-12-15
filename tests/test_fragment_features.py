@@ -57,7 +57,7 @@ class FragmentFeaturesTest(unittest.TestCase):
             def fake_chemsailor(input_path, command):
                 output = input_path.with_suffix(".cfs")
                 with output.open("wb") as handle:
-                    for index, synthon in enumerate(("C[*:1]", "N[*:1]")):
+                    for index, synthon in ((1, "N[*:1]"), (0, "C[*:1]")):
                         pickle.dump((str(index), synthon, np.ones(128)), handle)
                 return output
 
@@ -73,6 +73,10 @@ class FragmentFeaturesTest(unittest.TestCase):
                 cfs = features.build_features(reactants, root / "features", workers=1)
 
             self.assertTrue(cfs.is_file())
+            self.assertEqual(
+                [record[1] for record in features.read_cfs(cfs)],
+                ["C[*:1]", "N[*:1]"],
+            )
             self.assertTrue((root / "features" / "reactants.atfp").is_file())
             self.assertTrue((root / "features" / "reactants.arthor.smi").is_file())
             self.assertEqual(np.load(cfs.with_suffix(".sybyl.npy")).shape, (2, 25))

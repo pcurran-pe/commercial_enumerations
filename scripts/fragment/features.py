@@ -102,6 +102,65 @@ def read_cfs(path):
     return records
 
 
+def align_cfs_records(path, records, synthons):
+    """Validate ChemSailor records and store them in feature-index order."""
+    if len(records) != len(synthons):
+        raise RuntimeError("ChemSailor rows (%d) do not match synthons (%d)" %
+                           (len(records), len(synthons)))
+
+    aligned = [None] * len(synthons)
+    for output_position, record in enumerate(records):
+        if len(record) != 3 or np.asarray(record[2]).size != 128:
+            raise RuntimeError(
+                "Invalid ChemSailor record at output position %d" % output_position
+            )
+        try:
+            feature_index = int(record[0])
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(
+                "Invalid ChemSailor feature index at output position %d: %r" %
+                (output_position, record[0])
+            ) from exc
+        if feature_index < 0 or feature_index >= len(synthons):
+            raise RuntimeError(
+                "ChemSailor feature index outside expected range: %d" % feature_index
+            )
+        if aligned[feature_index] is not None:
+            raise RuntimeError(
+                "ChemSailor returned duplicate feature_index %d" % feature_index
+            )
+        if str(record[1]) != synthons[feature_index]:
+            raise RuntimeError(
+                "ChemSailor synthon differs at feature_index %d" % feature_index
+            )
+        aligned[feature_index] = record
+
+    missing = [index for index, record in enumerate(aligned) if record is None]
+    if missing:
+        raise RuntimeError(
+            "ChemSailor did not return feature_index %d" % missing[0]
+        )
+
+    displaced = sum(
+        record is not aligned[index] for index, record in enumerate(records)
+    )
+    if displaced:
+        print(
+            "Reordering ChemSailor output by feature_index "
+            "(%d displaced rows)" % displaced
+        )
+        temporary_path = path.with_name(path.name + ".reordered")
+        try:
+            with temporary_path.open("wb") as handle:
+                for record in aligned:
+                    pickle.dump(record, handle)
+            os.replace(str(temporary_path), str(path))
+        finally:
+            if temporary_path.exists():
+                temporary_path.unlink()
+    return aligned
+
+
 def _initialise_worker(production_path):
     global _MOL2SYBYLMAP
     if production_path not in sys.path:
@@ -162,15 +221,7 @@ def build_features(reactants_path, outdir, command="genCSfeats.py", workers=None
     input_path = outdir / "reactants.atm_map.smi"
     write_feature_input(input_path, synthons)
     cfs_path = run_chemsailor(input_path, command)
-    cfs_records = read_cfs(cfs_path)
-    if len(cfs_records) != len(synthons):
-        raise RuntimeError("ChemSailor rows (%d) do not match synthons (%d)" %
-                           (len(cfs_records), len(synthons)))
-    for index, record in enumerate(cfs_records):
-        if len(record) != 3 or np.asarray(record[2]).size != 128:
-            raise RuntimeError("Invalid ChemSailor record at feature_index %d" % index)
-        if str(record[1]) != synthons[index]:
-            raise RuntimeError("ChemSailor row order differs at feature_index %d" % index)
+    align_cfs_records(cfs_path, read_cfs(cfs_path), synthons)
 
     arthor_smiles_path = outdir / "reactants.arthor.smi"
     write_arthor_input(arthor_smiles_path, synthons)
