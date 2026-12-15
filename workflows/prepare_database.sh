@@ -79,6 +79,9 @@ args=(
 if [[ -n "${GEN_CS_COMMAND:-}" ]]; then
     args+=(--gen-cs-command "$GEN_CS_COMMAND")
 fi
+if [[ -n "${PROCESSING_VERSION:-}" ]]; then
+    args+=(--processing-version "$PROCESSING_VERSION")
+fi
 if (( skip_remote )); then
     args+=(--skip-remote)
 fi

@@ -10,6 +10,7 @@ import re
 import sys
 import tempfile
 import zipfile
+from datetime import datetime
 from functools import reduce
 from pathlib import Path
 
@@ -194,6 +195,13 @@ def chemspace_archive_version(path):
     return year + month
 
 
+def processing_version(value=None):
+    value = value or datetime.now().strftime("%Y%m")
+    if not VERSION_RE.match(value) or not 1 <= int(value[4:]) <= 12:
+        raise ConversionError(f"Invalid processing version {value!r}; expected YYYYMM")
+    return value
+
+
 def discover_versioned_inputs(raw_root):
     """Return provider inputs grouped by their provider-specific YYYYMM version."""
     raw_root = Path(raw_root).resolve()
@@ -289,25 +297,30 @@ def build_features_or_defer(reactants_path, features_dir, skip_remote=False,
 def process_versioned(raw_root, output_root, generate_features=True,
                       gen_cs_command=DEFAULT_GEN_CS_COMMAND, feature_workers=None,
                       arthor_dir=arthor.DEFAULT_ARTHOR_DIR, arthor_jobs=8,
-                      conversion_workers=None, skip_remote=False):
-    """Process every discovered provider version into provider/version outputs."""
+                      conversion_workers=None, skip_remote=False,
+                      output_version=None):
+    """Process the latest raw provider data into processing-month outputs."""
     raw_root = Path(raw_root).resolve()
     output_root = Path(output_root).resolve()
+    output_version = processing_version(output_version)
     discovered = discover_versioned_inputs(raw_root)
     processed = []
-    registry_dirs = set()
 
     for provider in ("wuxi", "chemspace", "otava"):
         if not discovered[provider]:
             LOG.warning("No versioned %s raw data found under %s", provider,
                         raw_root / provider)
 
-    for version, sources in sorted(discovered["wuxi"].items()):
-        output_dir = output_root / "wuxi" / version
-        registry_dir = output_root / "registry" / version
-        LOG.info("Processing WuXi %s from %s", version, sources[0])
+    if discovered["wuxi"]:
+        raw_version = max(discovered["wuxi"])
+        sources = discovered["wuxi"][raw_version]
+        output_dir = output_root / "wuxi" / output_version
+        LOG.info(
+            "Processing WuXi raw version %s into processing version %s from %s",
+            raw_version, output_version, sources[0],
+        )
         for converter in (wuxi.convert_part1, wuxi.convert_part2, wuxi.convert_part3):
-            converter(sources[0], output_dir, registry_dir=registry_dir)
+            converter(sources[0], output_dir, registry_dir=output_root)
         reactants_path = wuxi.write_reactant_index(output_dir)
         if generate_features:
             build_features_or_defer(
@@ -315,20 +328,24 @@ def process_versioned(raw_root, output_root, generate_features=True,
                 workers=feature_workers, arthor_dir=arthor_dir,
                 arthor_jobs=arthor_jobs, skip_remote=skip_remote,
             )
-        processed.append(("wuxi", version, output_dir))
-        registry_dirs.add(registry_dir)
+        processed.append(("wuxi", output_version, output_dir))
 
-    for version, archives in sorted(discovered["chemspace"].items()):
+    if discovered["chemspace"]:
+        raw_version = max(discovered["chemspace"])
+        archives = discovered["chemspace"][raw_version]
         if len(archives) != 1:
             raise ConversionError(
-                f"Expected one Chemspace archive for {version}, found {len(archives)}"
+                f"Expected one Chemspace archive for {raw_version}, "
+                f"found {len(archives)}"
             )
-        output_dir = output_root / "chemspace" / version
-        registry_dir = output_root / "registry" / version
-        LOG.info("Processing Chemspace %s from %s", version, archives[0])
+        output_dir = output_root / "chemspace" / output_version
+        LOG.info(
+            "Processing Chemspace raw version %s into processing version %s "
+            "from %s", raw_version, output_version, archives[0],
+        )
         chemspace.convert(
             archives[0], output_dir, workers=conversion_workers,
-            registry_dir=registry_dir,
+            registry_dir=output_root,
         )
         if generate_features:
             build_features_or_defer(
@@ -337,12 +354,16 @@ def process_versioned(raw_root, output_root, generate_features=True,
                 arthor_dir=arthor_dir, arthor_jobs=arthor_jobs,
                 skip_remote=skip_remote,
             )
-        processed.append(("chemspace", version, output_dir))
-        registry_dirs.add(registry_dir)
+        processed.append(("chemspace", output_version, output_dir))
 
-    for version, sources in sorted(discovered["otava"].items()):
-        output_dir = output_root / "otava" / version
-        registry_dir = output_root / "registry" / version
+    if discovered["otava"]:
+        raw_version = max(discovered["otava"])
+        sources = discovered["otava"][raw_version]
+        output_dir = output_root / "otava" / output_version
+        LOG.info(
+            "Processing OTAVA raw version %s into processing version %s",
+            raw_version, output_version,
+        )
         with tempfile.TemporaryDirectory(prefix="otava_ingest_") as temporary:
             staging = Path(temporary)
             for archive in sorted(sources[0].glob("*.zip")):
@@ -354,27 +375,27 @@ def process_versioned(raw_root, output_root, generate_features=True,
                 staging.rglob("reactants.txt")
             ) else []
             if not input_dirs:
-                LOG.warning("No OTAVA inputs found for version %s", version)
-                continue
-            for input_dir in sorted(set(input_dirs)):
-                written = otava.convert(input_dir, output_dir)
-                register_otava(
-                    input_dir, output_dir, written, registry_dir
+                LOG.warning("No OTAVA inputs found for raw version %s", raw_version)
+            else:
+                for input_dir in sorted(set(input_dirs)):
+                    written = otava.convert(input_dir, output_dir)
+                    register_otava(
+                        input_dir, output_dir, written, output_root
+                    )
+        if input_dirs:
+            reactants_path = write_otava_reactant_index(output_dir)
+            if generate_features:
+                build_features_or_defer(
+                    reactants_path, output_dir / "features",
+                    command=gen_cs_command, workers=feature_workers,
+                    arthor_dir=arthor_dir, arthor_jobs=arthor_jobs,
+                    skip_remote=skip_remote,
                 )
-        reactants_path = write_otava_reactant_index(output_dir)
-        if generate_features:
-            build_features_or_defer(
-                reactants_path, output_dir / "features", command=gen_cs_command,
-                workers=feature_workers, arthor_dir=arthor_dir,
-                arthor_jobs=arthor_jobs, skip_remote=skip_remote,
-            )
-        processed.append(("otava", version, output_dir))
-        registry_dirs.add(registry_dir)
+            processed.append(("otava", output_version, output_dir))
 
     if not processed:
         raise ConversionError(f"No provider data was found under {raw_root}")
-    for registry_dir in sorted(registry_dirs):
-        write_summary(registry_dir)
+    write_summary(output_root)
     for provider, version, output_dir in processed:
         LOG.info("Processed %s %s -> %s", provider, version, output_dir)
     return tuple(processed)
@@ -552,6 +573,10 @@ def main():
         help="Do not deploy ChemSailor; reuse an existing CFS or defer features",
     )
     parser.add_argument(
+        "--processing-version",
+        help="Output version in YYYYMM form (default: current processing month)",
+    )
+    parser.add_argument(
         "--gen-cs-command",
         help=(
             "Override the ChemSailor executable; by default genCSfeats.py is "
@@ -586,6 +611,7 @@ def main():
                 arthor_jobs=args.arthor_jobs,
                 conversion_workers=args.conversion_workers,
                 skip_remote=args.skip_remote,
+                output_version=args.processing_version,
             )
         elif args.features_only:
             provider = "chemspace" if args.chemspace_only else "wuxi"

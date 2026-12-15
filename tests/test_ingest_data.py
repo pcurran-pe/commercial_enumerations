@@ -92,6 +92,11 @@ class IngestDataTest(unittest.TestCase):
             ingest_data.chemspace_archive_version("Freedom.zip")
         )
 
+    def test_processing_version_uses_valid_year_month(self):
+        self.assertEqual(ingest_data.processing_version("202612"), "202612")
+        with self.assertRaisesRegex(ValueError, "expected YYYYMM"):
+            ingest_data.processing_version("202613")
+
     def test_ingests_all_raw_providers(self):
         if not (RAW_ROOT / "wuxi" / "WuXi_Virtual_Library_Raw_Data").is_dir():
             self.skipTest("Ignored WuXi raw data is not present")
