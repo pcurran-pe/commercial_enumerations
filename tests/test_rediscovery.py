@@ -88,6 +88,24 @@ def test_prepare_infers_reaction_specific_synthons_from_legacy_files(tmp_path):
     assert "Cl" not in roles[1]["synthon"]
 
 
+def test_read_reactants_accepts_wuxi_wxid_column(tmp_path):
+    reactants = tmp_path / "WXDL_SA_1.smi"
+    reactants.write_text(
+        "smiles\tinchikey\twxid\n"
+        "CC(=O)O\tQTBSBXVTEAMEQO-UHFFFAOYSA-N\tSA00001\n",
+        encoding="utf-8",
+    )
+
+    rows = prepare_rediscovery.read_reactants(reactants)
+
+    assert rows == [{
+        "SMILES": "CC(=O)O",
+        "SMILES_synthon": "",
+        "code": "SA00001",
+        "source_line": 2,
+    }]
+
+
 def test_inferred_synthon_keeps_product_aromaticity_off_open_bonds():
     reaction_smarts = (
         "[N&H2:1][c:2][c:3][C:4]=O."

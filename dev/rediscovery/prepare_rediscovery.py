@@ -58,11 +58,15 @@ def read_reactants(path):
         if "smiles" not in fields:
             raise ValueError("%s: missing column SMILES" % path)
         code_fields = [
-            fields[name] for name in ("code", "catalog_id", "id")
+            fields[name]
+            for name in ("code", "catalog_id", "id", "wxid", "reactant_id")
             if name in fields
         ]
         if not code_fields:
-            raise ValueError("%s: missing code, catalog_id or ID column" % path)
+            raise ValueError(
+                "%s: missing code, catalog_id, ID, wxid or reactant_id column"
+                % path
+            )
         synthon_field = fields.get("smiles_synthon")
         LOG.info(
             "Reading %s: smiles=%s code_priority=%s supplied_synthon=%s",
