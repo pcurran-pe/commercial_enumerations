@@ -1,0 +1,4 @@
+smiles	reference	sequence	core_role	core_reactant	first_role	first_reactant	second_role	second_reactant
+CC1CC(CNCC2=C(c3ccc(Cl)cc3)CC(C)(C)CC2)CN(C(=O)c2cccc3c2NC(=O)C3)C1	reference_1_in_set	RS#58	r1	LN00008312	r6	SE0994	r23	QR00118
+CC1CC(CNCC2=C(c3ccc(Cl)cc3)CC(C)(C)CC2)CN(C(=O)c2cccc3[nH]ncc23)C1	reference_2_one_change	RS#58	r1	LN00008312	r6	SE1658	r23	QR00118
+CC1CC(CNCC2=C(Br)CC(C)(C)CC2)CN(C(=O)c2cccc3c2OC(F)(F)O3)C1	reference_3_two_changes	RS#58	r1	LN00008312	r6	SE0279	r23	QR00104

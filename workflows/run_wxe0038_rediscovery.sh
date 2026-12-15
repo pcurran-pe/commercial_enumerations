@@ -5,8 +5,9 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # WXE0038 is intentionally fixed for this benchmark. The directory name is
 # the current database processing version on PEserver.
-ga_pars="/work/Databases/commercial_enumerations/enumerations/wuxi/202612/WXE0038_gapars.new"
-references="$repo_root/workflows/WXE0038_references.smi"
+wuxi_root="/work/Databases/commercial_enumerations/enumerations/wuxi/202612"
+ga_pars="$wuxi_root/WXE0038_gapars.new"
+references="$repo_root/workflows/WXE0038_references.tsv"
 output_root="/work/Development/target_rediscovery"
 prepared="$output_root/prepared"
 results_root="$output_root/results"
@@ -20,7 +21,6 @@ else
     python_bin="python3"
 fi
 
-workers="${WORKERS:-8}"
 role_top_k="${ROLE_TOP_K:-1000}"
 max_combinations="${MAX_COMBINATIONS:-100000}"
 top_products="${TOP_PRODUCTS:-100}"
@@ -43,11 +43,6 @@ mkdir -p "$output_root" "$results_root"
 required_preparation=(
     "$prepared/preparation.json"
     "$prepared/roles.tsv"
-    "$prepared/reactants.tsv"
-    "$prepared/features/reactants.atm_map.cfs"
-    "$prepared/features/reactants.atm_map.sybyl.npy"
-    "$prepared/features/reactants.atfp"
-    "$prepared/features/reactants.arthor.smi"
 )
 preparation_complete=1
 for required_path in "${required_preparation[@]}"; do
@@ -56,16 +51,17 @@ for required_path in "${required_preparation[@]}"; do
         break
     fi
 done
+if (( preparation_complete )) && \
+        ! grep -q '"mode": "wuxi_indexed"' "$prepared/preparation.json"; then
+    preparation_complete=0
+fi
 
 if [[ "${REBUILD_PREPARATION:-0}" == "1" || "$preparation_complete" == "0" ]]; then
     echo "Preparing WXE0038 data in $prepared"
     "$python_bin" "$repo_root/dev/rediscovery/prepare_rediscovery.py" \
         "$ga_pars" \
         --outdir "$prepared" \
-        --workers "$workers" \
-        --production-path "$production_path" \
-        --arthor-dir "$arthor_dir" \
-        --arthor-jobs "$arthor_jobs"
+        --wuxi-root "$wuxi_root"
 else
     echo "Reusing prepared WXE0038 data in $prepared"
 fi
@@ -74,11 +70,18 @@ summary_tmp="$summary.tmp"
 first_result=1
 : > "$summary_tmp"
 
-while IFS=$'\t' read -r target_smiles reference_name remainder; do
-    if [[ -z "$target_smiles" || "$target_smiles" == \#* ]]; then
+while IFS=$'\t' read -r target_smiles reference_name target_sequence \
+        core_role core_reactant first_role first_reactant \
+        second_role second_reactant remainder; do
+    if [[ -z "$target_smiles" || "$target_smiles" == "smiles" || \
+            "$target_smiles" == \#* ]]; then
         continue
     fi
-    if [[ -z "$reference_name" || -n "${remainder:-}" ]]; then
+    if [[ -z "$reference_name" || -z "$target_sequence" || \
+            -z "$core_role" || -z "$core_reactant" || \
+            -z "$first_role" || -z "$first_reactant" || \
+            -z "$second_role" || -z "$second_reactant" || \
+            -n "${remainder:-}" ]]; then
         echo "Invalid reference row in $references" >&2
         exit 2
     fi
@@ -89,6 +92,10 @@ while IFS=$'\t' read -r target_smiles reference_name remainder; do
         "$ga_pars" \
         --prepared "$prepared" \
         --target "$target_smiles" \
+        --target-sequence "$target_sequence" \
+        --target-role-code "$core_role=$core_reactant" \
+        --target-role-code "$first_role=$first_reactant" \
+        --target-role-code "$second_role=$second_reactant" \
         --outdir "$result_dir" \
         --fragment-only \
         --role-top-k "$role_top_k" \

@@ -43,6 +43,7 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import enumerate as enumeration  # noqa: E402
+import select_enumerations as selection  # noqa: E402
 from fragment import arthor  # noqa: E402
 from fragment.proxy import squared_cosine  # noqa: E402
 from fragment.similarity import FragmentSimilarity  # noqa: E402
@@ -87,10 +88,25 @@ def validate_preparation(prepared, config_path):
         path = Path(filename)
         if not path.is_file() or details.get("sha256") != sha256_file(path):
             raise ValueError("Reactant file has changed; rerun preparation: %s" % path)
+    if metadata.get("mode") == "wuxi_indexed":
+        reactants_path = Path(metadata["reactants_path"])
+        if (
+            not reactants_path.is_file()
+            or metadata.get("reactants_sha256") != sha256_file(reactants_path)
+        ):
+            raise ValueError(
+                "Indexed WuXi reactants have changed; rerun preparation: %s" %
+                reactants_path
+            )
+        for filename in metadata.get("feature_paths", {}).values():
+            if not Path(filename).is_file():
+                raise ValueError("Indexed WuXi feature file was not found: %s" % filename)
     return metadata
 
 
 def sequence_roles(sequence):
+    if "roles" in sequence:
+        return list(sequence["roles"])
     roles = []
     for _, _, step_roles, _ in sequence["steps"]:
         for role in step_roles:
@@ -115,10 +131,23 @@ def load_roles(path):
     return rows
 
 
-def target_hypotheses(target):
+def target_hypotheses(target, reactants_path=None):
     molecule = Chem.MolFromSmiles(target)
     if molecule is None:
         raise ValueError("Invalid target SMILES")
+    if reactants_path is not None:
+        hypotheses = selection.make_hypotheses(molecule, reactants_path)
+        output = [
+            {
+                "id": hypothesis["name"],
+                "mode": hypothesis["mode"],
+                "fragments": hypothesis["fragments"],
+            }
+            for hypothesis in hypotheses
+        ]
+        if not output:
+            raise ValueError("No usable target fragmentations were generated")
+        return molecule, output
     output = []
     mode_counts = defaultdict(int)
     for result in fragmentation.classify_all(molecule):
@@ -156,6 +185,55 @@ def target_hypotheses(target):
     return molecule, output
 
 
+def indexed_target_hypothesis(target, sequence_name, role_codes,
+                              sequence_objects, roles):
+    """Build a target hypothesis from known indexed benchmark reactants."""
+    molecule = Chem.MolFromSmiles(target)
+    if molecule is None:
+        raise ValueError("Invalid target SMILES")
+    sequence = next(
+        (item for item in sequence_objects if item["name"] == sequence_name),
+        None,
+    )
+    if sequence is None:
+        raise ValueError("Target sequence was not found: %s" % sequence_name)
+    expected_roles = sequence_roles(sequence)
+    if set(role_codes) != set(expected_roles):
+        raise ValueError(
+            "Target role codes for %s must name exactly: %s" %
+            (sequence_name, ",".join(expected_roles))
+        )
+
+    selected = {}
+    for role in expected_roles:
+        matches = [
+            row for row in roles[sequence_name][role]
+            if row["code"] == role_codes[role]
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                "%s %s expected one indexed row for %s, found %d" %
+                (sequence_name, role, role_codes[role], len(matches))
+            )
+        selected[role] = matches[0]
+
+    fragments = {}
+    peripheral_number = 0
+    for role in expected_roles:
+        if role in sequence["core_roles"]:
+            name = "core"
+        else:
+            name = chr(ord("a") + peripheral_number)
+            peripheral_number += 1
+        fragments[name] = selected[role]["synthon"]
+    mode = "core" if sequence["core_roles"] else "coupling"
+    return molecule, [{
+        "id": "indexed_%s" % sequence_name.replace("#", ""),
+        "mode": mode,
+        "fragments": fragments,
+    }]
+
+
 def write_fragments(path, target, hypotheses):
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
@@ -180,6 +258,33 @@ def role_fragment_assignments(role_names, fragment_names):
             yield assignment
 
 
+def assignment_fragments(value):
+    return (value,) if isinstance(value, str) else tuple(value)
+
+
+def sequence_fragment_assignments(sequence, hypothesis):
+    """Return layouts shared with selection, retaining legacy compatibility."""
+    role_names = sequence_roles(sequence)
+    if "core_roles" not in sequence:
+        for assignment in role_fragment_assignments(
+            role_names, tuple(hypothesis["fragments"])
+        ):
+            yield assignment
+        return
+    selection_hypothesis = {
+        "name": hypothesis["id"],
+        "mode": hypothesis["mode"],
+        "fragments": hypothesis["fragments"],
+    }
+    for layout in selection.fragment_role_assignments(
+        sequence, selection_hypothesis
+    ):
+        yield tuple(
+            names[0] if len(names) == 1 else tuple(names)
+            for names in (layout[role] for role in role_names)
+        )
+
+
 def score_all_fragments(engine, roles, hypotheses, sequence_objects, output_path):
     scores = {}
     coverage = []
@@ -187,20 +292,30 @@ def score_all_fragments(engine, roles, hypotheses, sequence_objects, output_path
     for sequence in sequence_objects:
         sequence_name = sequence["name"]
         role_names = sequence_roles(sequence)
-        compatible = [
-            hypothesis for hypothesis in hypotheses
-            if len(hypothesis["fragments"]) <= len(role_names)
-        ]
+        compatible = []
+        layouts_by_hypothesis = {}
+        for hypothesis in hypotheses:
+            layouts = list(sequence_fragment_assignments(sequence, hypothesis))
+            if layouts:
+                compatible.append(hypothesis)
+                layouts_by_hypothesis[hypothesis["id"]] = layouts
         print(
             "Scoring %s: roles=%d compatible_fragmentations=%d" %
             (sequence_name, len(role_names), len(compatible))
         )
         for hypothesis in compatible:
+            role_fragments = {role: set() for role in role_names}
+            for assignment in layouts_by_hypothesis[hypothesis["id"]]:
+                for role, role_assignment in zip(role_names, assignment):
+                    role_fragments[role].update(
+                        assignment_fragments(role_assignment)
+                    )
             for role in role_names:
                 feature_indices = [
                     row["feature_index"] for row in roles[sequence_name][role]
                 ]
-                for fragment_name, fragment_smiles in hypothesis["fragments"].items():
+                for fragment_name in sorted(role_fragments[role]):
+                    fragment_smiles = hypothesis["fragments"][fragment_name]
                     cache_key = (sequence_name, role, fragment_smiles)
                     if cache_key not in calculated:
                         calculated[cache_key] = engine.score_components(
@@ -273,6 +388,18 @@ def method_values(scores, sequence, hypothesis, role, fragment_name, method,
     return derived_cache[key]
 
 
+def assigned_method_values(scores, sequence, hypothesis, role, assignment,
+                           method, derived_cache):
+    values = [
+        method_values(
+            scores, sequence, hypothesis, role, fragment_name, method,
+            derived_cache,
+        )
+        for fragment_name in assignment_fragments(assignment)
+    ]
+    return np.sum(values, axis=0) if len(values) > 1 else values[0]
+
+
 def top_indices(values, count):
     count = min(count, len(values))
     if count == len(values):
@@ -283,12 +410,12 @@ def top_indices(values, count):
 
 
 def assignment_stream(sequence, role_names, hypothesis, assignment, method,
-                      scores, derived_cache, top_k):
+                      scores, derived_cache, top_k, sequence_object=None):
     candidates = []
     candidate_scores = []
-    for role, fragment_name in zip(role_names, assignment):
-        values = method_values(
-            scores, sequence, hypothesis, role, fragment_name, method,
+    for role, role_assignment in zip(role_names, assignment):
+        values = assigned_method_values(
+            scores, sequence, hypothesis, role, role_assignment, method,
             derived_cache,
         )
         indices = top_indices(values, top_k)
@@ -317,6 +444,7 @@ def assignment_stream(sequence, role_names, hypothesis, assignment, method,
             "score": -negative_score,
             "hypothesis": hypothesis,
             "assignment": tuple(assignment),
+            "sequence_object": sequence_object,
         }
         for dimension in range(len(role_names)):
             neighbour = list(position)
@@ -335,13 +463,10 @@ def candidate_streams(method, hypotheses, sequence_objects, scores,
         sequence_name = sequence["name"]
         role_names = sequence_roles(sequence)
         for hypothesis in hypotheses:
-            fragments = tuple(hypothesis["fragments"])
-            if len(fragments) > len(role_names):
-                continue
-            for assignment in role_fragment_assignments(role_names, fragments):
+            for assignment in sequence_fragment_assignments(sequence, hypothesis):
                 streams.append(iter(assignment_stream(
                     sequence_name, role_names, hypothesis["id"], assignment,
-                    method, scores, derived_cache, top_k,
+                    method, scores, derived_cache, top_k, sequence,
                 )))
     return streams
 
@@ -362,19 +487,16 @@ def write_selected_reactants(path, hypotheses, sequence_objects, roles, scores,
                 sequence_name = sequence["name"]
                 role_names = sequence_roles(sequence)
                 for hypothesis in hypotheses:
-                    fragments = tuple(hypothesis["fragments"])
-                    if len(fragments) > len(role_names):
-                        continue
                     for assignment_number, assignment in enumerate(
-                        role_fragment_assignments(role_names, fragments), 1
+                        sequence_fragment_assignments(sequence, hypothesis), 1
                     ):
                         assignment_id = "%s_assignment%d" % (
                             hypothesis["id"], assignment_number
                         )
-                        for role, fragment_name in zip(role_names, assignment):
-                            values = method_values(
+                        for role, role_assignment in zip(role_names, assignment):
+                            values = assigned_method_values(
                                 scores, sequence_name, hypothesis["id"], role,
-                                fragment_name, method, derived_cache,
+                                role_assignment, method, derived_cache,
                             )
                             for rank, row_index in enumerate(
                                 top_indices(values, top_k), 1
@@ -386,7 +508,9 @@ def write_selected_reactants(path, hypotheses, sequence_objects, roles, scores,
                                     "hypothesis": hypothesis["id"],
                                     "assignment": assignment_id,
                                     "role": role,
-                                    "fragment": fragment_name,
+                                    "fragment": "+".join(
+                                        assignment_fragments(role_assignment)
+                                    ),
                                     "role_rank": rank,
                                     "score": "%.6f" % values[row_index],
                                     "row_index": int(row_index),
@@ -505,12 +629,12 @@ class ProductCache(object):
 
 def role_ranks(item, method, scores, derived_cache):
     ranks = {}
-    for role, row_index, fragment_name in zip(
+    for role, row_index, role_assignment in zip(
         item["roles"], item["row_indices"], item.get("assignment", ())
     ):
-        values = method_values(
+        values = assigned_method_values(
             scores, item["sequence"], item["hypothesis"], role,
-            fragment_name, method, derived_cache,
+            role_assignment, method, derived_cache,
         )
         ranks[role] = int(np.count_nonzero(values > values[row_index]) + 1)
     return ranks
@@ -620,19 +744,24 @@ def combo_fragment_score(item, component, hypotheses, scores):
     best = (-1.0, "", ())
     role_names = item["roles"]
     for hypothesis in hypotheses:
-        fragments = tuple(hypothesis["fragments"])
-        if len(fragments) > len(role_names):
-            continue
-        for assignment in role_fragment_assignments(role_names, fragments):
-            value = float(np.sum([
-                scores[score_key(
-                    item["sequence"], hypothesis["id"], role,
-                    fragment_name, component,
-                )][row_index]
-                for role, row_index, fragment_name in zip(
-                    role_names, item["row_indices"], assignment
+        sequence = item.get("sequence_object")
+        assignments = (
+            sequence_fragment_assignments(sequence, hypothesis)
+            if sequence is not None else
+            role_fragment_assignments(role_names, tuple(hypothesis["fragments"]))
+        )
+        for assignment in assignments:
+            value = 0.0
+            for role, row_index, role_assignment in zip(
+                role_names, item["row_indices"], assignment
+            ):
+                value += sum(
+                    float(scores[score_key(
+                        item["sequence"], hypothesis["id"], role,
+                        fragment_name, component,
+                    )][row_index])
+                    for fragment_name in assignment_fragments(role_assignment)
                 )
-            ]))
             if value > best[0]:
                 best = (value, hypothesis["id"], assignment)
     return best
@@ -701,16 +830,65 @@ def run(args):
     top_dir.mkdir(exist_ok=True)
 
     preparation = validate_preparation(prepared, config_path)
-    reactant_files, fixed_smiles, sequences = enumeration.parse_config(config_path)
+    reactant_files, fixed_smiles, product_sequences = enumeration.parse_config(
+        config_path
+    )
     del reactant_files
     roles = load_roles(prepared / "roles.tsv")
-    target_molecule, hypotheses = target_hypotheses(args.target)
+    if preparation.get("mode") == "wuxi_indexed":
+        wuxi_root = Path(preparation["wuxi_root"])
+        reactants_path = Path(preparation["reactants_path"])
+        feature_paths = {
+            name: Path(path)
+            for name, path in preparation["feature_paths"].items()
+        }
+        sequences = selection.parse_configs(
+            wuxi_root, preparation["enumeration"]
+        )
+        for sequence in sequences:
+            sequence["name"] = "RS#%d" % sequence["number"]
+        parsed_by_name = {
+            sequence["name"]: sequence for sequence in product_sequences
+        }
+        if len(sequences) != len(product_sequences):
+            raise ValueError(
+                "Selection and enumeration parsers found different sequence counts"
+            )
+        for sequence in sequences:
+            parsed = parsed_by_name.get(sequence["name"])
+            if parsed is None or sequence["roles"] != sequence_roles(parsed):
+                raise ValueError(
+                    "Selection and enumeration parsers disagree for %s" %
+                    sequence["name"]
+                )
+    else:
+        sequences = product_sequences
+        reactants_path = prepared / "reactants.tsv"
+        feature_paths = {
+            "cfs": prepared / "features" / "reactants.atm_map.cfs",
+            "arthor_db": prepared / "features" / "reactants.atfp",
+            "arthor_smiles": prepared / "features" / "reactants.arthor.smi",
+        }
+    if args.target_sequence:
+        if preparation.get("mode") != "wuxi_indexed":
+            raise ValueError(
+                "--target-sequence requires indexed WuXi preparation"
+            )
+        target_molecule, hypotheses = indexed_target_hypothesis(
+            args.target, args.target_sequence, args.target_role_codes,
+            sequences, roles,
+        )
+    else:
+        target_molecule, hypotheses = target_hypotheses(
+            args.target,
+            reactants_path if preparation.get("mode") == "wuxi_indexed" else None,
+        )
     target_smiles = Chem.MolToSmiles(target_molecule, canonical=True)
     target_key = inchi.MolToInchiKey(target_molecule)
     target_fingerprint = ecfp4_fingerprint(target_molecule)
     write_fragments(outdir / "target_fragments.tsv", target_smiles, hypotheses)
     compatible_count = sum(
-        len(hypothesis["fragments"]) <= len(sequence_roles(sequence))
+        bool(tuple(sequence_fragment_assignments(sequence, hypothesis)))
         for sequence in sequences for hypothesis in hypotheses
     )
     if not compatible_count:
@@ -723,12 +901,12 @@ def run(args):
     )
 
     engine = FragmentSimilarity(
-        prepared / "features" / "reactants.atm_map.cfs",
+        feature_paths["cfs"],
         args.chemsailor_model,
-        reactants_path=prepared / "reactants.tsv",
+        reactants_path=reactants_path,
         production_path=args.production_path,
-        arthor_db=prepared / "features" / "reactants.atfp",
-        arthor_smiles=prepared / "features" / "reactants.arthor.smi",
+        arthor_db=feature_paths["arthor_db"],
+        arthor_smiles=feature_paths["arthor_smiles"],
         arthor_dir=args.arthor_dir,
         arthor_jobs=args.arthor_jobs,
     )
@@ -753,7 +931,7 @@ def run(args):
     )
     product_cache = ProductCache(
         outdir / "products.sqlite",
-        sequences,
+        product_sequences,
         roles,
         fixed_smiles,
         hashlib.sha256(
@@ -836,6 +1014,14 @@ def main():
     parser.add_argument("ga_pars", type=Path)
     parser.add_argument("--prepared", type=Path, required=True)
     parser.add_argument("--target", required=True)
+    parser.add_argument(
+        "--target-sequence",
+        help="Known indexed sequence for a prepared benchmark target, e.g. RS#58",
+    )
+    parser.add_argument(
+        "--target-role-code", action="append", default=[], metavar="ROLE=CODE",
+        help="Known indexed reactant for one target role; repeat for every role",
+    )
     parser.add_argument("--outdir", type=Path, required=True)
     parser.add_argument("--role-top-k", type=int, default=1000)
     parser.add_argument("--max-combinations", type=int, default=100000)
@@ -850,6 +1036,18 @@ def main():
     parser.add_argument("--arthor-dir", type=Path, default=arthor.DEFAULT_ARTHOR_DIR)
     parser.add_argument("--arthor-jobs", type=int, default=8)
     args = parser.parse_args()
+    args.target_role_codes = {}
+    for value in args.target_role_code:
+        if "=" not in value:
+            parser.error("--target-role-code must use ROLE=CODE")
+        role, code = value.split("=", 1)
+        if not role or not code or role in args.target_role_codes:
+            parser.error("invalid or duplicate --target-role-code: %s" % value)
+        args.target_role_codes[role] = code
+    if bool(args.target_sequence) != bool(args.target_role_codes):
+        parser.error(
+            "--target-sequence and --target-role-code must be supplied together"
+        )
     for name in ("role_top_k", "max_combinations", "proxy_pool", "top"):
         if getattr(args, name) < 1:
             parser.error("--%s must be at least 1" % name.replace("_", "-"))

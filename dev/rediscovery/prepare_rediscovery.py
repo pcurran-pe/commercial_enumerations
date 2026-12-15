@@ -17,6 +17,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(CONVERTERS))
 
 import enumerate as enumeration  # noqa: E402
+import select_enumerations as selection  # noqa: E402
 import wuxi as wuxi_converter  # noqa: E402
 from fragment import arthor, features  # noqa: E402
 from rdkit import Chem  # noqa: E402
@@ -30,7 +31,7 @@ wuxi_converter.AllChem = AllChem
 LOG = logging.getLogger("prepare_rediscovery")
 ROLE_COLUMNS = (
     "sequence", "role", "row_index", "code", "smiles", "synthon",
-    "feature_index", "reactant_file",
+    "feature_index", "reactant_file", "source_index",
 )
 
 
@@ -190,10 +191,135 @@ def infer_role_synthons(rows, sequence, role, path):
     return inferred
 
 
+def write_roles(path, rows):
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle, fieldnames=ROLE_COLUMNS, delimiter="\t", lineterminator="\n"
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def prepare_wuxi_indexed(config_path, outdir, wuxi_root):
+    """Prepare roles from the same indexed rows used by select_enumerations."""
+    config_path = Path(config_path).resolve()
+    outdir = Path(outdir).resolve()
+    wuxi_root = Path(wuxi_root).resolve()
+    enumeration_id = config_path.name.split("_gapars", 1)[0]
+    expected_config = (wuxi_root / config_path.name).resolve()
+    if config_path != expected_config:
+        raise ValueError(
+            "Indexed WuXi config must be directly under --wuxi-root: %s" %
+            expected_config
+        )
+
+    reactants_path = wuxi_root / "reactants.tsv"
+    feature_dir = wuxi_root / "features"
+    feature_paths = {
+        "cfs": feature_dir / "reactants.atm_map.cfs",
+        "sybyl": feature_dir / "reactants.atm_map.sybyl.npy",
+        "arthor_db": feature_dir / "reactants.atfp",
+        "arthor_smiles": feature_dir / "reactants.arthor.smi",
+        "metadata": feature_dir / "reactants.features.json",
+    }
+    required = [config_path, reactants_path] + list(feature_paths.values())
+    missing = [path for path in required if not path.is_file()]
+    if missing:
+        raise ValueError("Required indexed WuXi input was not found: %s" % missing[0])
+
+    sequences = selection.parse_configs(wuxi_root, enumeration_id)
+    if not sequences:
+        raise ValueError("No sequences found for %s under %s" %
+                         (enumeration_id, wuxi_root))
+    rows_by_use, _ = selection.load_reactant_index(
+        reactants_path, wuxi_root
+    )
+
+    role_rows = []
+    sequence_summary = []
+    used_feature_indices = set()
+    for sequence in sequences:
+        sequence_name = "RS#%d" % sequence["number"]
+        size = 1
+        LOG.info(
+            "%s: loading indexed roles %s", sequence_name,
+            ",".join(sequence["roles"]),
+        )
+        for role in sequence["roles"]:
+            rows = selection.candidate_rows(sequence, role, rows_by_use)
+            if not rows:
+                raise ValueError(
+                    "%s %s has no indexed candidates for %s" %
+                    (sequence_name, role, enumeration_id)
+                )
+            size *= len(rows)
+            relative_path = sequence["role_files"][role]
+            for row_index, row in enumerate(rows):
+                feature_index = int(row["feature_index"])
+                used_feature_indices.add(feature_index)
+                role_rows.append({
+                    "sequence": sequence_name,
+                    "role": role,
+                    "row_index": str(row_index),
+                    "code": row["reactant_id"],
+                    "smiles": row["smiles"],
+                    "synthon": row["synthon"],
+                    "feature_index": str(feature_index),
+                    "reactant_file": relative_path,
+                    "source_index": str(row["index"]),
+                })
+        sequence_summary.append({
+            "sequence": sequence_name,
+            "roles": sequence["roles"],
+            "core_roles": sequence["core_roles"],
+            "combination_count": size,
+        })
+        LOG.info(
+            "%s: prepared %d indexed roles; candidate combinations=%d",
+            sequence_name, len(sequence["roles"]), size,
+        )
+
+    outdir.mkdir(parents=True, exist_ok=True)
+    roles_path = outdir / "roles.tsv"
+    write_roles(roles_path, role_rows)
+    metadata = {
+        "version": 2,
+        "mode": "wuxi_indexed",
+        "enumeration": enumeration_id,
+        "config_path": str(config_path),
+        "config_sha256": sha256(config_path),
+        "wuxi_root": str(wuxi_root),
+        "reactants_path": str(reactants_path),
+        "reactants_sha256": sha256(reactants_path),
+        "feature_paths": {
+            name: str(path) for name, path in feature_paths.items()
+        },
+        # The indexed structures, synthons and source-row mappings are all in
+        # reactants.tsv. Raw source changes are irrelevant until it is rebuilt.
+        "reactant_files": {},
+        "sequences": sequence_summary,
+        "role_rows": len(role_rows),
+        "unique_synthons": len(used_feature_indices),
+    }
+    metadata_path = outdir / "preparation.json"
+    metadata_path.write_text(
+        json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    LOG.info("Wrote indexed role mapping: %s", roles_path)
+    LOG.info("Reusing indexed WuXi features: %s", feature_dir)
+    print("sequences=%d" % len(sequence_summary))
+    print("role_rows=%d" % len(role_rows))
+    print("unique_synthons=%d" % len(used_feature_indices))
+    print(metadata_path)
+    return metadata_path
+
+
 def prepare(config_path, outdir, workers=None, gen_cs_command="genCSfeats.py",
             production_path=features.DEFAULT_PRODUCTION,
             arthor_dir=arthor.DEFAULT_ARTHOR_DIR, arthor_jobs=8,
-            skip_features=False):
+            skip_features=False, wuxi_root=None):
+    if wuxi_root is not None:
+        return prepare_wuxi_indexed(config_path, outdir, wuxi_root)
     config_path = Path(config_path).resolve()
     outdir = Path(outdir).resolve()
     outdir.mkdir(parents=True, exist_ok=True)
@@ -234,6 +360,7 @@ def prepare(config_path, outdir, workers=None, gen_cs_command="genCSfeats.py",
                     "synthon": synthon,
                     "feature_index": str(feature_indices[synthon]),
                     "reactant_file": str(path),
+                    "source_index": str(row["source_line"] - 2),
                 })
         sequence_summary.append({
             "sequence": sequence["name"],
@@ -246,12 +373,7 @@ def prepare(config_path, outdir, workers=None, gen_cs_command="genCSfeats.py",
         )
 
     roles_path = outdir / "roles.tsv"
-    with roles_path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(
-            handle, fieldnames=ROLE_COLUMNS, delimiter="\t", lineterminator="\n"
-        )
-        writer.writeheader()
-        writer.writerows(role_rows)
+    write_roles(roles_path, role_rows)
 
     reactants_path = outdir / "reactants.tsv"
     by_index = [None] * len(feature_indices)
@@ -316,6 +438,10 @@ def main():
     parser.add_argument("--production-path", default=features.DEFAULT_PRODUCTION)
     parser.add_argument("--arthor-dir", type=Path, default=arthor.DEFAULT_ARTHOR_DIR)
     parser.add_argument("--arthor-jobs", type=int, default=8)
+    parser.add_argument(
+        "--wuxi-root", type=Path,
+        help="Reuse the indexed reactants and features used by select_enumerations",
+    )
     parser.add_argument("--skip-features", action="store_true",
                         help="Write mappings without server feature generation")
     parser.add_argument(
@@ -332,7 +458,7 @@ def main():
         prepare(
             args.ga_pars, args.outdir, args.workers, args.gen_cs_command,
             args.production_path, args.arthor_dir, args.arthor_jobs,
-            args.skip_features,
+            args.skip_features, args.wuxi_root,
         )
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))

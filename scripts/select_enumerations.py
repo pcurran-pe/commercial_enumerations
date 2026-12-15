@@ -295,45 +295,61 @@ def intersect_hits(first, second):
     return output
 
 
+def fragment_role_assignments(sequence, hypothesis):
+    """Yield structurally valid role-to-fragment layouts for one sequence."""
+    roles = sequence["roles"]
+    fragment_names = tuple(
+        name for name in hypothesis["fragments"] if name != "core"
+    )
+    if hypothesis["mode"] == "coupling":
+        if sequence["core_roles"] or len(sequence["steps"]) != 1:
+            return
+        if len(roles) == 1 and len(fragment_names) == 2:
+            yield {roles[0]: fragment_names}
+            return
+        active_roles = roles
+        fixed = {}
+    else:
+        if len(sequence["core_roles"]) != 1:
+            return
+        core_role = sequence["core_roles"][0]
+        active_roles = [role for role in roles if role != core_role]
+        fixed = {core_role: ("core",)}
+    if len(active_roles) != len(fragment_names):
+        return
+    for permutation in itertools.permutations(fragment_names):
+        assignment = dict(fixed)
+        assignment.update({
+            role: (fragment,)
+            for role, fragment in zip(active_roles, permutation)
+        })
+        yield assignment
+
+
 def valid_assignments(sequence, hypothesis, rows_by_use, engine,
                       scoring_config, scoring_hash, minimum, cache,
                       score_writer=None):
     roles = sequence["roles"]
-    fragment_names = [name for name in hypothesis["fragments"] if name != "core"]
 
     def hits(role, fragment):
         return search_role(sequence, role, fragment, hypothesis["fragments"][fragment],
                            rows_by_use, engine, scoring_config, scoring_hash,
                            cache, score_writer)
 
-    if hypothesis["mode"] == "coupling":
-        if sequence["core_roles"] or len(sequence["steps"]) != 1:
-            return []
-        if len(roles) == 1 and len(fragment_names) == 2:
-            common = intersect_hits(hits(roles[0], fragment_names[0]),
-                                    hits(roles[0], fragment_names[1]))
-            return [{roles[0]: common}] if len(common) >= minimum else []
-        active_roles = roles
-        fixed = {}
-    else:
-        if len(sequence["core_roles"]) != 1:
-            return []
-        core_role = sequence["core_roles"][0]
-        active_roles = [role for role in roles if role != core_role]
-        core_hits = hits(core_role, "core")
-        if not core_hits:
-            return []
-        fixed = {core_role: core_hits}
-    if len(active_roles) != len(fragment_names):
-        return []
-    searches = {(role, fragment): hits(role, fragment)
-                for role in active_roles for fragment in fragment_names}
     assignments = []
-    for permutation in itertools.permutations(fragment_names):
-        assignment = dict(fixed)
-        assignment.update({role: searches[(role, fragment)]
-                           for role, fragment in zip(active_roles, permutation)})
-        if all(len(assignment[role]) >= minimum for role in active_roles):
+    for layout in fragment_role_assignments(sequence, hypothesis):
+        assignment = {}
+        for role, fragment_names in layout.items():
+            role_hits = hits(role, fragment_names[0])
+            for fragment_name in fragment_names[1:]:
+                role_hits = intersect_hits(role_hits, hits(role, fragment_name))
+            assignment[role] = role_hits
+        if all(
+            len(assignment[role]) >= (
+                1 if role in sequence["core_roles"] else minimum
+            )
+            for role in roles
+        ):
             assignments.append(assignment)
     return assignments
 

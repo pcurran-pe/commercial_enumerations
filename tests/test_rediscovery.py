@@ -7,6 +7,7 @@ from rdkit import Chem, DataStructs
 from rdkit.Chem import AllChem
 
 from dev.rediscovery import prepare_rediscovery, test_rediscovery
+from scripts import select_enumerations
 
 
 def write_reactants(path, rows):
@@ -104,6 +105,127 @@ def test_read_reactants_accepts_wuxi_wxid_column(tmp_path):
         "code": "SA00001",
         "source_line": 2,
     }]
+
+
+def test_prepare_wuxi_reuses_selection_index_and_global_features(tmp_path):
+    wuxi_root = tmp_path / "wuxi"
+    reactants_dir = wuxi_root / "reactants"
+    features_dir = wuxi_root / "features"
+    reactants_dir.mkdir(parents=True)
+    features_dir.mkdir()
+    source = reactants_dir / "WXDL_SB_2.smi"
+    source.write_text(
+        "smiles\tinchikey\twxid\n"
+        "O.O.O=C(O[Ca]OC(=O)CO)CO\tkey\tSB00578\n",
+        encoding="utf-8",
+    )
+    config = wuxi_root / "WXE0038_gapars.new"
+    config.write_text(
+        "# Reactant\n"
+        "r1:\treactants/WXDL_SB_2.smi\n\n"
+        "# Fixed\n\n"
+        "# Reaction Sequence 1\n"
+        "R1:\tWXRXN012\t[C:1](=O)[OH]>>[C:1](=O)N\tr1:p1\n",
+        encoding="utf-8",
+    )
+    with (wuxi_root / "reactants.tsv").open(
+        "w", encoding="utf-8", newline=""
+    ) as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow((
+            "smiles", "synthon", "feature_index", "reactant_id",
+            "reactant_file", "enumeration", "reaction_id",
+            "reactant_position", "core",
+        ))
+        writer.writerow((
+            "O=C([O-])CO", "O=C(CO)[*:1]", "16585", "SB00578",
+            "reactants/WXDL_SB_2.smi", '["WXE0038"]', "WXRXN012", "0",
+            "True",
+        ))
+    for name in (
+        "reactants.atm_map.cfs", "reactants.atm_map.sybyl.npy",
+        "reactants.atfp", "reactants.arthor.smi", "reactants.features.json",
+    ):
+        (features_dir / name).write_bytes(b"fixture")
+
+    outdir = tmp_path / "prepared"
+    metadata_path = prepare_rediscovery.prepare(
+        config, outdir, wuxi_root=wuxi_root
+    )
+
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    roles = list(csv.DictReader(
+        (outdir / "roles.tsv").open(encoding="utf-8"), delimiter="\t"
+    ))
+    assert metadata["mode"] == "wuxi_indexed"
+    assert metadata["enumeration"] == "WXE0038"
+    assert roles[0]["code"] == "SB00578"
+    assert roles[0]["smiles"] == "O=C([O-])CO"
+    assert roles[0]["synthon"] == "O=C(CO)[*:1]"
+    assert roles[0]["feature_index"] == "16585"
+    assert roles[0]["source_index"] == "0"
+    assert not (outdir / "reactants.tsv").exists()
+    assert not (outdir / "features").exists()
+
+
+def test_shared_fragment_role_assignments_enforce_selection_structure():
+    sequence = {
+        "roles": ["r1", "r2", "r3"],
+        "core_roles": ["r1"],
+        "steps": [("RXN1", "smarts", ["r2", "r1"], "p1")],
+    }
+    hypothesis = {
+        "mode": "core",
+        "fragments": {"core": "C", "a": "N", "b": "O"},
+    }
+
+    assignments = list(select_enumerations.fragment_role_assignments(
+        sequence, hypothesis
+    ))
+
+    assert len(assignments) == 2
+    assert all(assignment["r1"] == ("core",) for assignment in assignments)
+    assert {
+        (assignment["r2"], assignment["r3"])
+        for assignment in assignments
+    } == {(("a",), ("b",)), (("b",), ("a",))}
+
+
+def test_indexed_target_uses_known_role_synthons():
+    sequence = {
+        "name": "RS#58",
+        "roles": ["r6", "r1", "r23"],
+        "core_roles": ["r1"],
+        "steps": [("RXN", "smarts", ["r6", "r1"], "p1")],
+    }
+    roles = {
+        "RS#58": {
+            "r6": [{"code": "SE0994", "synthon": "CC[*:1]"}],
+            "r1": [{"code": "LN00008312", "synthon": "C([*:1])[*:2]"}],
+            "r23": [{"code": "QR00118", "synthon": "N[*:1]"}],
+        }
+    }
+
+    _, hypotheses = test_rediscovery.indexed_target_hypothesis(
+        "CCN",
+        "RS#58",
+        {"r1": "LN00008312", "r6": "SE0994", "r23": "QR00118"},
+        [sequence],
+        roles,
+    )
+
+    assert hypotheses == [{
+        "id": "indexed_RS58",
+        "mode": "core",
+        "fragments": {
+            "a": "CC[*:1]",
+            "core": "C([*:1])[*:2]",
+            "b": "N[*:1]",
+        },
+    }]
+    assert len(list(test_rediscovery.sequence_fragment_assignments(
+        sequence, hypotheses[0]
+    ))) == 2
 
 
 def test_inferred_synthon_keeps_product_aromaticity_off_open_bonds():
