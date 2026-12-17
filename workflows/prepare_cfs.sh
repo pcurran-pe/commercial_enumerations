@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+force=0
+for argument in "$@"; do
+    case "$argument" in
+        --force)
+            force=1
+            ;;
+        *)
+            echo "Unknown argument: $argument" >&2
+            echo "Usage: $0 [--force]" >&2
+            exit 2
+            ;;
+    esac
+done
+
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 database_root="${DATABASE_ROOT:-/work/Databases/commercial_enumerations}"
 processing_version="${PROCESSING_VERSION:-$(date +%Y%m)}"
@@ -55,19 +69,21 @@ for provider in "${providers[@]}"; do
         echo
         continue
     fi
-    if [[ -f "$cfs_path" ]]; then
+    if [[ -f "$cfs_path" && "$force" == "0" ]]; then
         echo "CFS already exists; skipping ChemSailor: $cfs_path"
         reused=$((reused + 1))
         echo
         continue
     fi
+    if [[ -f "$cfs_path" ]]; then
+        backup_path="$cfs_path.before-force"
+        echo "Force requested; moving existing CFS to: $backup_path"
+        mv "$cfs_path" "$backup_path"
+    fi
 
     mkdir -p "$features_dir"
-    if [[ -f "$mapped_input" ]]; then
-        echo "Reusing mapped ChemSailor input: $mapped_input"
-    else
-        echo "Creating mapped ChemSailor input from: $reactants_path"
-        PYTHONPATH="$repo_root/scripts" "$p37_python" -c '
+    echo "Creating current mapped ChemSailor input from: $reactants_path"
+    PYTHONPATH="$repo_root/scripts" "$p37_python" -c '
 from pathlib import Path
 import sys
 from fragment.features import read_unique_synthons, write_feature_input
@@ -78,7 +94,6 @@ synthons = read_unique_synthons(reactants_path)
 write_feature_input(mapped_input, synthons)
 print("Mapped %d unique synthons to %s" % (len(synthons), mapped_input))
 ' "$reactants_path" "$mapped_input"
-    fi
 
     echo "Starting remote ChemSailor generation for $provider"
     echo "Running: $p37_python $gen_cs_script -m $mapped_input -r"

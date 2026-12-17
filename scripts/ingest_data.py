@@ -280,25 +280,20 @@ def write_otava_reactant_index(output_dir):
 
 def build_features_or_defer(reactants_path, features_dir, skip_remote=False,
                             **kwargs):
-    """Build features unless doing so would require a skipped remote CFS job."""
-    features_dir = Path(features_dir)
-    cfs_path = features_dir / "reactants.atm_map.cfs"
-    if skip_remote and not cfs_path.is_file():
-        LOG.warning(
-            "Skipping fragment features for %s because --skip-remote was set "
-            "and no reusable ChemSailor file exists at %s",
-            reactants_path,
-            cfs_path,
-        )
-        return None
-    return features.build_features(reactants_path, features_dir, **kwargs)
+    """Build local features, optionally deferring only the remote CFS step."""
+    return features.build_features(
+        reactants_path,
+        Path(features_dir),
+        skip_remote=skip_remote,
+        **kwargs,
+    )
 
 
 def process_versioned(raw_root, output_root, generate_features=True,
                       gen_cs_command=DEFAULT_GEN_CS_COMMAND, feature_workers=None,
                       arthor_dir=arthor.DEFAULT_ARTHOR_DIR, arthor_jobs=8,
                       conversion_workers=None, skip_remote=False,
-                      output_version=None):
+                      output_version=None, force=False):
     """Process the latest raw provider data into processing-month outputs."""
     raw_root = Path(raw_root).resolve()
     output_root = Path(output_root).resolve()
@@ -319,14 +314,20 @@ def process_versioned(raw_root, output_root, generate_features=True,
             "Processing WuXi raw version %s into processing version %s from %s",
             raw_version, output_version, sources[0],
         )
-        for converter in (wuxi.convert_part1, wuxi.convert_part2, wuxi.convert_part3):
-            converter(sources[0], output_dir, registry_dir=output_root)
-        reactants_path = wuxi.write_reactant_index(output_dir)
+        reactants_path = output_dir / "reactants.tsv"
+        if reactants_path.is_file() and not force:
+            LOG.info("Reusing converted WuXi data: %s", output_dir)
+        else:
+            for converter in (
+                wuxi.convert_part1, wuxi.convert_part2, wuxi.convert_part3
+            ):
+                converter(sources[0], output_dir, registry_dir=output_root)
+            reactants_path = wuxi.write_reactant_index(output_dir)
         if generate_features:
             build_features_or_defer(
                 reactants_path, output_dir / "features", command=gen_cs_command,
                 workers=feature_workers, arthor_dir=arthor_dir,
-                arthor_jobs=arthor_jobs, skip_remote=skip_remote,
+                arthor_jobs=arthor_jobs, skip_remote=skip_remote, force=force,
             )
         processed.append(("wuxi", output_version, output_dir))
 
@@ -343,16 +344,20 @@ def process_versioned(raw_root, output_root, generate_features=True,
             "Processing Chemspace raw version %s into processing version %s "
             "from %s", raw_version, output_version, archives[0],
         )
-        chemspace.convert(
-            archives[0], output_dir, workers=conversion_workers,
-            registry_dir=output_root,
-        )
+        reactants_path = output_dir / "reactants.tsv"
+        if reactants_path.is_file() and not force:
+            LOG.info("Reusing converted Chemspace data: %s", output_dir)
+        else:
+            chemspace.convert(
+                archives[0], output_dir, workers=conversion_workers,
+                registry_dir=output_root,
+            )
         if generate_features:
             build_features_or_defer(
-                output_dir / "reactants.tsv", output_dir / "features",
+                reactants_path, output_dir / "features",
                 command=gen_cs_command, workers=feature_workers,
                 arthor_dir=arthor_dir, arthor_jobs=arthor_jobs,
-                skip_remote=skip_remote,
+                skip_remote=skip_remote, force=force,
             )
         processed.append(("chemspace", output_version, output_dir))
 
@@ -364,32 +369,39 @@ def process_versioned(raw_root, output_root, generate_features=True,
             "Processing OTAVA raw version %s into processing version %s",
             raw_version, output_version,
         )
-        with tempfile.TemporaryDirectory(prefix="otava_ingest_") as temporary:
-            staging = Path(temporary)
-            for archive in sorted(sources[0].glob("*.zip")):
-                extract_zip_safely(archive, staging / archive.stem)
-            input_dirs = find_otava_inputs(sources[0]) if list(
-                sources[0].rglob("reactants.txt")
-            ) else []
-            input_dirs += find_otava_inputs(staging) if list(
-                staging.rglob("reactants.txt")
-            ) else []
-            if not input_dirs:
-                LOG.warning("No OTAVA inputs found for raw version %s", raw_version)
-            else:
-                for input_dir in sorted(set(input_dirs)):
-                    written = otava.convert(input_dir, output_dir)
-                    register_otava(
-                        input_dir, output_dir, written, output_root
-                    )
-        if input_dirs:
-            reactants_path = write_otava_reactant_index(output_dir)
+        reactants_path = output_dir / "reactants.tsv"
+        have_otava = reactants_path.is_file() and not force
+        if have_otava:
+            LOG.info("Reusing converted OTAVA data: %s", output_dir)
+        else:
+            with tempfile.TemporaryDirectory(prefix="otava_ingest_") as temporary:
+                staging = Path(temporary)
+                for archive in sorted(sources[0].glob("*.zip")):
+                    extract_zip_safely(archive, staging / archive.stem)
+                input_dirs = find_otava_inputs(sources[0]) if list(
+                    sources[0].rglob("reactants.txt")
+                ) else []
+                input_dirs += find_otava_inputs(staging) if list(
+                    staging.rglob("reactants.txt")
+                ) else []
+                if not input_dirs:
+                    LOG.warning("No OTAVA inputs found for raw version %s", raw_version)
+                else:
+                    for input_dir in sorted(set(input_dirs)):
+                        written = otava.convert(input_dir, output_dir)
+                        register_otava(
+                            input_dir, output_dir, written, output_root
+                        )
+            have_otava = bool(input_dirs)
+            if have_otava:
+                reactants_path = write_otava_reactant_index(output_dir)
+        if have_otava:
             if generate_features:
                 build_features_or_defer(
                     reactants_path, output_dir / "features",
                     command=gen_cs_command, workers=feature_workers,
                     arthor_dir=arthor_dir, arthor_jobs=arthor_jobs,
-                    skip_remote=skip_remote,
+                    skip_remote=skip_remote, force=force,
                 )
             processed.append(("otava", output_version, output_dir))
 
@@ -405,7 +417,7 @@ def process_versioned_features(output_root, output_version=None,
                                gen_cs_command=DEFAULT_GEN_CS_COMMAND,
                                feature_workers=None,
                                arthor_dir=arthor.DEFAULT_ARTHOR_DIR,
-                               arthor_jobs=8, skip_remote=False):
+                               arthor_jobs=8, skip_remote=False, force=False):
     """Complete features for existing versioned provider outputs."""
     output_root = Path(output_root).resolve()
     output_version = processing_version(output_version)
@@ -437,6 +449,7 @@ def process_versioned_features(output_root, output_version=None,
             arthor_dir=arthor_dir,
             arthor_jobs=arthor_jobs,
             skip_remote=skip_remote,
+            force=force,
         )
         if feature_path is not None:
             completed.append((provider, output_version, feature_path.parent))
@@ -613,7 +626,10 @@ def main():
         "--skip-remote",
         "--skip_remote",
         action="store_true",
-        help="Do not deploy ChemSailor; reuse an existing CFS or defer features",
+        help=(
+            "Do not deploy ChemSailor; create its input and reuse an existing "
+            "CFS when available"
+        ),
     )
     parser.add_argument(
         "--processing-version",
@@ -628,6 +644,10 @@ def main():
     )
     parser.add_argument("--feature-workers", type=int)
     parser.add_argument("--conversion-workers", type=int)
+    parser.add_argument(
+        "--force", action="store_true",
+        help="Regenerate outputs even when completed files already exist",
+    )
     parser.add_argument("--arthor-dir", type=Path, default=arthor.DEFAULT_ARTHOR_DIR)
     parser.add_argument("--arthor-jobs", type=int, default=8)
     args = parser.parse_args()
@@ -652,6 +672,7 @@ def main():
                     arthor_dir=args.arthor_dir,
                     arthor_jobs=args.arthor_jobs,
                     skip_remote=args.skip_remote,
+                    force=args.force,
                 )
             else:
                 process_versioned(
@@ -665,6 +686,7 @@ def main():
                     conversion_workers=args.conversion_workers,
                     skip_remote=args.skip_remote,
                     output_version=args.processing_version,
+                    force=args.force,
                 )
         elif args.features_only:
             provider = "chemspace" if args.chemspace_only else "wuxi"

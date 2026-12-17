@@ -25,11 +25,11 @@ def read_tsv(path):
 
 
 class IngestDataTest(unittest.TestCase):
-    def test_skip_remote_defers_features_without_reusable_cfs(self):
+    def test_skip_remote_is_passed_to_feature_builder(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             with mock.patch.object(
-                ingest_data.features, "build_features"
+                ingest_data.features, "build_features", return_value=None
             ) as build_features:
                 result = ingest_data.build_features_or_defer(
                     root / "reactants.tsv",
@@ -38,7 +38,11 @@ class IngestDataTest(unittest.TestCase):
                 )
 
             self.assertIsNone(result)
-            build_features.assert_not_called()
+            build_features.assert_called_once_with(
+                root / "reactants.tsv",
+                root / "features",
+                skip_remote=True,
+            )
 
     def test_skip_remote_reuses_existing_cfs(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -92,6 +96,54 @@ class IngestDataTest(unittest.TestCase):
                 [(call.args[0], call.args[1]) for call in build_features.call_args_list],
                 expected,
             )
+            self.assertEqual(
+                [provider for provider, _, _ in result],
+                ["wuxi", "chemspace", "otava"],
+            )
+
+    def test_versioned_processing_reuses_completed_conversions(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            raw_root = root / "raw"
+            output_root = root / "enumerations"
+            (raw_root / "wuxi" / "202612" /
+             "WuXi_Virtual_Library_Raw_Data").mkdir(parents=True)
+            (raw_root / "chemspace").mkdir(parents=True)
+            (raw_root / "chemspace" / "2026-01_Freedom.zip").write_bytes(b"")
+            (raw_root / "otava" / "202612").mkdir(parents=True)
+            for provider in ("wuxi", "chemspace", "otava"):
+                provider_root = output_root / provider / "202612"
+                provider_root.mkdir(parents=True)
+                (provider_root / "reactants.tsv").write_text(
+                    "synthon\tfeature_index\n", encoding="utf-8"
+                )
+
+            patches = (
+                mock.patch.object(ingest_data.wuxi, "convert_part1"),
+                mock.patch.object(ingest_data.wuxi, "convert_part2"),
+                mock.patch.object(ingest_data.wuxi, "convert_part3"),
+                mock.patch.object(ingest_data.chemspace, "convert"),
+                mock.patch.object(ingest_data.otava, "convert"),
+                mock.patch.object(ingest_data, "write_summary"),
+                mock.patch.object(
+                    ingest_data, "build_features_or_defer", return_value=None
+                ),
+            )
+            active = [patch.start() for patch in patches]
+            try:
+                result = ingest_data.process_versioned(
+                    raw_root,
+                    output_root,
+                    output_version="202612",
+                    skip_remote=True,
+                )
+            finally:
+                for patch in reversed(patches):
+                    patch.stop()
+
+            for converter in active[:5]:
+                converter.assert_not_called()
+            self.assertEqual(active[6].call_count, 3)
             self.assertEqual(
                 [provider for provider, _, _ in result],
                 ["wuxi", "chemspace", "otava"],

@@ -2,18 +2,18 @@
 set -euo pipefail
 
 skip_remote=0
-features_only=0
+force=0
 for argument in "$@"; do
     case "$argument" in
         --skip-remote|--skip_remote)
             skip_remote=1
             ;;
-        --features-only|--features_only)
-            features_only=1
+        --force)
+            force=1
             ;;
         *)
             echo "Unknown argument: $argument" >&2
-            echo "Usage: $0 [--skip-remote] [--features-only]" >&2
+            echo "Usage: $0 [--skip-remote] [--force]" >&2
             exit 2
             ;;
     esac
@@ -67,7 +67,17 @@ mkdir -p \
 echo "Raw data: $raw_root"
 echo "Versioned enumerations: $enumeration_root"
 echo "Python: $python_bin"
-echo "Generating ChemSailor, SYBYL and Arthor features"
+if (( force )); then
+    echo "Mode: force regeneration"
+else
+    echo "Mode: resume; completed conversion and feature outputs will be reused"
+fi
+if (( skip_remote )); then
+    echo "ChemSailor remote deployment: disabled"
+else
+    echo "ChemSailor remote deployment: enabled only for missing CFS files"
+fi
+echo "Preparing ChemSailor, SYBYL and Arthor features"
 
 args=(
     --raw-root "$raw_root"
@@ -89,8 +99,8 @@ fi
 if (( skip_remote )); then
     args+=(--skip-remote)
 fi
-if (( features_only )); then
-    args+=(--features-only)
+if (( force )); then
+    args+=(--force)
 fi
 
 exec "$python_bin" "$repo_root/scripts/ingest_data.py" "${args[@]}"

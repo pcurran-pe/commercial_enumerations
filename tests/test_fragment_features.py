@@ -18,6 +18,26 @@ from fragment import features
 
 
 class FragmentFeaturesTest(unittest.TestCase):
+    def test_skip_remote_writes_input_and_defers_only_missing_cfs(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            reactants = root / "reactants.tsv"
+            reactants.write_text(
+                "synthon\tfeature_index\nC[*:1]\t0\n", encoding="utf-8"
+            )
+            with mock.patch.object(features, "run_chemsailor") as run_chemsailor:
+                result = features.build_features(
+                    reactants,
+                    root / "features",
+                    skip_remote=True,
+                )
+
+            self.assertIsNone(result)
+            self.assertTrue(
+                (root / "features" / "reactants.atm_map.smi").is_file()
+            )
+            run_chemsailor.assert_not_called()
+
     def test_chemsailor_can_run_through_a_specific_python(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             input_path = Path(temporary_directory) / "test.smi"

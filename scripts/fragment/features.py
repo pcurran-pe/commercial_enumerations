@@ -201,7 +201,8 @@ def write_arthor_input(path, synthons):
 
 def build_features(reactants_path, outdir, command="genCSfeats.py", workers=None,
                    production_path=DEFAULT_PRODUCTION,
-                   arthor_dir=arthor.DEFAULT_ARTHOR_DIR, arthor_jobs=8):
+                   arthor_dir=arthor.DEFAULT_ARTHOR_DIR, arthor_jobs=8,
+                   skip_remote=False, force=False):
     reactants_path = Path(reactants_path).resolve()
     outdir = Path(outdir).resolve()
     outdir.mkdir(parents=True, exist_ok=True)
@@ -210,9 +211,13 @@ def build_features(reactants_path, outdir, command="genCSfeats.py", workers=None
         raise ValueError("No synthons found in %s" % reactants_path)
 
     input_path = outdir / "reactants.atm_map.smi"
-    write_feature_input(input_path, synthons)
+    if force or not input_path.is_file():
+        write_feature_input(input_path, synthons)
+        print("Wrote ChemSailor input: %s" % input_path)
+    else:
+        print("Reusing ChemSailor input: %s" % input_path)
     cfs_path = input_path.with_suffix(".cfs")
-    if cfs_path.is_file():
+    if cfs_path.is_file() and not (force and not skip_remote):
         try:
             order_cfs_records(read_cfs(cfs_path), synthons)
         except RuntimeError as exc:
@@ -223,37 +228,65 @@ def build_features(reactants_path, outdir, command="genCSfeats.py", workers=None
             ) from exc
         print("Reusing existing ChemSailor features: %s" % cfs_path)
     else:
+        if skip_remote:
+            print(
+                "Skipping remote ChemSailor; CFS is still missing: %s" %
+                cfs_path
+            )
+            return None
+        if cfs_path.is_file():
+            cfs_path.unlink()
         cfs_path = run_chemsailor(input_path, command)
         order_cfs_records(read_cfs(cfs_path), synthons)
 
-    arthor_smiles_path = outdir / "reactants.arthor.smi"
-    write_arthor_input(arthor_smiles_path, synthons)
-    atfp_path = outdir / "reactants.atfp"
-    arthor.build_database(
-        arthor_smiles_path,
-        atfp_path,
-        jobs=arthor_jobs,
-        arthor_dir=arthor_dir,
-    )
-
-    worker_count = workers or max(1, (os.cpu_count() or 1) - 1)
-    sybyl = generate_sybyl_features(
-        synthons, worker_count, production_path
-    )
     sybyl_path = cfs_path.with_suffix(".sybyl.npy")
-    np.save(str(sybyl_path), sybyl)
+    arthor_smiles_path = outdir / "reactants.arthor.smi"
+    atfp_path = outdir / "reactants.atfp"
+    mapping_path = outdir / "reactants.features.tsv"
+    metadata_path = outdir / "reactants.features.json"
+    if not force and all(path.is_file() for path in (
+        sybyl_path, arthor_smiles_path, atfp_path, mapping_path, metadata_path,
+    )):
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if metadata.get("reactants_sha256") == file_sha256(reactants_path):
+            print("All local fragment features already exist: %s" % outdir)
+            return cfs_path
+
+    if force or not (arthor_smiles_path.is_file() and atfp_path.is_file()):
+        write_arthor_input(arthor_smiles_path, synthons)
+        arthor.build_database(
+            arthor_smiles_path,
+            atfp_path,
+            jobs=arthor_jobs,
+            arthor_dir=arthor_dir,
+        )
+    else:
+        print("Reusing existing Arthor features: %s" % atfp_path)
+
+    if force or not sybyl_path.is_file():
+        worker_count = workers or max(1, (os.cpu_count() or 1) - 1)
+        sybyl = generate_sybyl_features(
+            synthons, worker_count, production_path
+        )
+        np.save(str(sybyl_path), sybyl)
+    else:
+        sybyl = np.load(str(sybyl_path))
+        if sybyl.shape != (len(synthons), 25):
+            raise RuntimeError(
+                "Existing SYBYL features do not match current reactants: %s" %
+                sybyl_path
+            )
+        print("Reusing existing SYBYL features: %s" % sybyl_path)
     stale_rdkit_fps = cfs_path.with_suffix(".fps")
     if stale_rdkit_fps.is_file():
         stale_rdkit_fps.unlink()
 
-    mapping_path = outdir / "reactants.features.tsv"
     with mapping_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(("feature_index", "synthon"))
         for index, synthon in enumerate(synthons):
             writer.writerow((index, synthon))
 
-    metadata_path = outdir / "reactants.features.json"
     metadata = {
         "version": 2,
         "rows": len(synthons),
@@ -287,6 +320,8 @@ def main():
     parser.add_argument("--production-path", default=DEFAULT_PRODUCTION)
     parser.add_argument("--arthor-dir", type=Path, default=arthor.DEFAULT_ARTHOR_DIR)
     parser.add_argument("--arthor-jobs", type=int, default=8)
+    parser.add_argument("--skip-remote", action="store_true")
+    parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
     build_features(
         args.reactants,
@@ -296,6 +331,8 @@ def main():
         args.production_path,
         args.arthor_dir,
         args.arthor_jobs,
+        args.skip_remote,
+        args.force,
     )
 
 
