@@ -9,6 +9,7 @@ import multiprocessing
 import os
 import pickle
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -90,19 +91,45 @@ def run_chemsailor(input_path, command):
     print("Running: %s" % " ".join(args))
     subprocess.run(args, cwd=str(input_path.parent), check=True)
     cfs_path = input_path.with_suffix(".cfs")
-    if not cfs_path.is_file():
+    if not cfs_exists(cfs_path):
         raise RuntimeError("genCSfeats.py did not create %s" % cfs_path)
     return cfs_path
 
 
+def cfs_files(path):
+    """Return the pickle streams in a file- or directory-form CFS database."""
+    path = Path(path)
+    if path.is_file():
+        return [path]
+    if path.is_dir():
+        shards = sorted(
+            candidate for candidate in path.iterdir()
+            if candidate.is_file() and candidate.suffix == ".cfs"
+        )
+        if shards:
+            return shards
+        raise RuntimeError("CFS directory contains no .cfs files: %s" % path)
+    raise RuntimeError("CFS database not found: %s" % path)
+
+
+def cfs_exists(path):
+    """Return whether path is a CFS file or a directory containing CFS shards."""
+    try:
+        cfs_files(path)
+    except RuntimeError:
+        return False
+    return True
+
+
 def read_cfs(path):
     records = []
-    with path.open("rb") as handle:
-        while True:
-            try:
-                records.append(pickle.load(handle))
-            except EOFError:
-                break
+    for cfs_file in cfs_files(path):
+        with cfs_file.open("rb") as handle:
+            while True:
+                try:
+                    records.append(pickle.load(handle))
+                except EOFError:
+                    break
     return records
 
 
@@ -217,7 +244,7 @@ def build_features(reactants_path, outdir, command="genCSfeats.py", workers=None
     else:
         print("Reusing ChemSailor input: %s" % input_path)
     cfs_path = input_path.with_suffix(".cfs")
-    if cfs_path.is_file() and not (force and not skip_remote):
+    if cfs_exists(cfs_path) and not (force and not skip_remote):
         try:
             order_cfs_records(read_cfs(cfs_path), synthons)
         except RuntimeError as exc:
@@ -233,11 +260,13 @@ def build_features(reactants_path, outdir, command="genCSfeats.py", workers=None
                 "Skipping remote ChemSailor; CFS is still missing: %s" %
                 cfs_path
             )
-            return None
-        if cfs_path.is_file():
-            cfs_path.unlink()
-        cfs_path = run_chemsailor(input_path, command)
-        order_cfs_records(read_cfs(cfs_path), synthons)
+        else:
+            if cfs_path.is_dir():
+                shutil.rmtree(str(cfs_path))
+            elif cfs_path.is_file():
+                cfs_path.unlink()
+            cfs_path = run_chemsailor(input_path, command)
+            order_cfs_records(read_cfs(cfs_path), synthons)
 
     sybyl_path = cfs_path.with_suffix(".sybyl.npy")
     arthor_smiles_path = outdir / "reactants.arthor.smi"
@@ -250,7 +279,7 @@ def build_features(reactants_path, outdir, command="genCSfeats.py", workers=None
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         if metadata.get("reactants_sha256") == file_sha256(reactants_path):
             print("All local fragment features already exist: %s" % outdir)
-            return cfs_path
+            return cfs_path if cfs_exists(cfs_path) else None
 
     if force or not (arthor_smiles_path.is_file() and atfp_path.is_file()):
         write_arthor_input(arthor_smiles_path, synthons)
@@ -307,8 +336,11 @@ def build_features(reactants_path, outdir, command="genCSfeats.py", workers=None
     }
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     print("features=%d" % len(synthons))
-    print(cfs_path)
-    return cfs_path
+    if cfs_exists(cfs_path):
+        print(cfs_path)
+        return cfs_path
+    print("Local fragment features complete; CFS is still missing: %s" % cfs_path)
+    return None
 
 
 def main():

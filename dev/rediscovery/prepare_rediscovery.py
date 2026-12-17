@@ -222,8 +222,12 @@ def prepare_wuxi_indexed(config_path, outdir, wuxi_root):
         "arthor_smiles": feature_dir / "reactants.arthor.smi",
         "metadata": feature_dir / "reactants.features.json",
     }
-    required = [config_path, reactants_path] + list(feature_paths.values())
+    required = [config_path, reactants_path] + [
+        path for name, path in feature_paths.items() if name != "cfs"
+    ]
     missing = [path for path in required if not path.is_file()]
+    if not features.cfs_exists(feature_paths["cfs"]):
+        missing.append(feature_paths["cfs"])
     if missing:
         raise ValueError("Required indexed WuXi input was not found: %s" % missing[0])
 

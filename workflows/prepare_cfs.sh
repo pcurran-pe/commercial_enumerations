@@ -41,6 +41,17 @@ generated=0
 reused=0
 unavailable=0
 
+cfs_exists() {
+    local path="$1"
+    if [[ -f "$path" ]]; then
+        return 0
+    fi
+    if [[ -d "$path" ]] && find "$path" -maxdepth 1 -type f -name '*.cfs' -print -quit | grep -q .; then
+        return 0
+    fi
+    return 1
+}
+
 echo "Preparing ChemSailor files sequentially"
 echo "Database root: $database_root"
 echo "Processing version: $processing_version"
@@ -69,13 +80,13 @@ for provider in "${providers[@]}"; do
         echo
         continue
     fi
-    if [[ -f "$cfs_path" && "$force" == "0" ]]; then
+    if cfs_exists "$cfs_path" && [[ "$force" == "0" ]]; then
         echo "CFS already exists; skipping ChemSailor: $cfs_path"
         reused=$((reused + 1))
         echo
         continue
     fi
-    if [[ -f "$cfs_path" ]]; then
+    if [[ -e "$cfs_path" ]]; then
         backup_path="$cfs_path.before-force"
         echo "Force requested; moving existing CFS to: $backup_path"
         mv "$cfs_path" "$backup_path"
@@ -102,7 +113,7 @@ print("Mapped %d unique synthons to %s" % (len(synthons), mapped_input))
         "$p37_python" "$gen_cs_script" -m "$mapped_input" -r
     )
 
-    if [[ ! -f "$cfs_path" ]]; then
+    if ! cfs_exists "$cfs_path"; then
         echo "ERROR: ChemSailor completed without creating: $cfs_path" >&2
         exit 1
     fi

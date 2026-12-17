@@ -4,7 +4,6 @@
 import hashlib
 import json
 import os
-import pickle
 import sys
 from pathlib import Path
 
@@ -15,7 +14,9 @@ from rdkit.Chem import AllChem
 from . import arthor
 from .features import (
     attachment_map_smiles,
+    cfs_exists,
     order_cfs_records,
+    read_cfs,
     read_unique_synthons,
 )
 
@@ -38,17 +39,6 @@ def molecule_from_smiles(smiles):
     except ValueError:
         pass
     return Chem.MolFromSmiles(smiles)
-
-
-def read_cfs(path):
-    records = []
-    with Path(path).open("rb") as handle:
-        while True:
-            try:
-                records.append(pickle.load(handle))
-            except EOFError:
-                break
-    return records
 
 
 def calculate_ecfp4(context, scores):
@@ -126,7 +116,7 @@ class FragmentSimilarity(object):
         self._load_database(reactants_path)
 
     def _load_database(self, reactants_path):
-        if not self.feature_db.is_file():
+        if not cfs_exists(self.feature_db):
             raise RuntimeError("Feature database not found: %s" % self.feature_db)
         records = read_cfs(self.feature_db)
         if reactants_path is not None:

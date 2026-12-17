@@ -71,7 +71,7 @@ def main():
     invocation = [command, "-m", str(test_input)]
     print("Running locally (no -r): %s" % " ".join(invocation))
     subprocess.run(invocation, cwd=str(outdir), check=True)
-    if not cfs_path.is_file():
+    if not features.cfs_exists(cfs_path):
         raise RuntimeError("ChemSailor did not create %s" % cfs_path)
 
     records = features.read_cfs(cfs_path)

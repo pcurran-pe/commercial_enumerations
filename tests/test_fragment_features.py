@@ -18,14 +18,27 @@ from fragment import features
 
 
 class FragmentFeaturesTest(unittest.TestCase):
-    def test_skip_remote_writes_input_and_defers_only_missing_cfs(self):
+    def test_skip_remote_defers_only_cfs_and_builds_local_features(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             reactants = root / "reactants.tsv"
             reactants.write_text(
                 "synthon\tfeature_index\nC[*:1]\t0\n", encoding="utf-8"
             )
-            with mock.patch.object(features, "run_chemsailor") as run_chemsailor:
+            def fake_arthor(smiles_path, atfp_path, jobs, arthor_dir):
+                atfp_path.write_bytes(b"fake-atfp")
+                return atfp_path
+
+            with mock.patch.object(
+                features, "run_chemsailor"
+            ) as run_chemsailor, mock.patch.object(
+                features.arthor, "build_database", side_effect=fake_arthor
+            ), mock.patch.object(
+                features.arthor, "version", return_value="smi2atfp v3.4.7"
+            ), mock.patch.object(
+                features, "generate_sybyl_features",
+                return_value=np.zeros((1, 25), dtype=np.int8),
+            ):
                 result = features.build_features(
                     reactants,
                     root / "features",
@@ -35,6 +48,13 @@ class FragmentFeaturesTest(unittest.TestCase):
             self.assertIsNone(result)
             self.assertTrue(
                 (root / "features" / "reactants.atm_map.smi").is_file()
+            )
+            self.assertTrue(
+                (root / "features" / "reactants.atm_map.sybyl.npy").is_file()
+            )
+            self.assertTrue((root / "features" / "reactants.atfp").is_file())
+            self.assertTrue(
+                (root / "features" / "reactants.features.json").is_file()
             )
             run_chemsailor.assert_not_called()
 
@@ -61,6 +81,63 @@ class FragmentFeaturesTest(unittest.TestCase):
                 cwd=str(input_path.parent),
                 check=True,
             )
+
+    def test_reads_directory_form_cfs_in_filename_order(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            cfs_path = Path(temporary_directory) / "reactants.atm_map.cfs"
+            cfs_path.mkdir()
+            for filename, synthon in (("part-02.cfs", "N[*:1]"),
+                                      ("part-01.cfs", "C[*:1]")):
+                with (cfs_path / filename).open("wb") as handle:
+                    pickle.dump((synthon, synthon, np.ones(128)), handle)
+
+            self.assertTrue(features.cfs_exists(cfs_path))
+            self.assertEqual(
+                [record[1] for record in features.read_cfs(cfs_path)],
+                ["C[*:1]", "N[*:1]"],
+            )
+
+    def test_empty_directory_is_not_a_complete_cfs_database(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            cfs_path = Path(temporary_directory) / "reactants.atm_map.cfs"
+            cfs_path.mkdir()
+
+            self.assertFalse(features.cfs_exists(cfs_path))
+
+    def test_directory_form_cfs_allows_local_features_to_resume(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            reactants = root / "reactants.tsv"
+            reactants.write_text(
+                "synthon\tfeature_index\nC[*:1]\t0\n", encoding="utf-8"
+            )
+            cfs_path = root / "features" / "reactants.atm_map.cfs"
+            cfs_path.mkdir(parents=True)
+            with (cfs_path / "part-01.cfs").open("wb") as handle:
+                pickle.dump(("C[*:1]", "C[*:1]", np.ones(128)), handle)
+
+            def fake_arthor(smiles_path, atfp_path, jobs, arthor_dir):
+                atfp_path.write_bytes(b"fake-atfp")
+                return atfp_path
+
+            with mock.patch.object(
+                features.arthor, "build_database", side_effect=fake_arthor
+            ), mock.patch.object(
+                features.arthor, "version", return_value="smi2atfp v3.4.7"
+            ), mock.patch.object(
+                features, "generate_sybyl_features",
+                return_value=np.zeros((1, 25), dtype=np.int8),
+            ), mock.patch.object(features, "run_chemsailor") as run_chemsailor:
+                result = features.build_features(
+                    reactants, root / "features", workers=1, skip_remote=True
+                )
+
+            self.assertEqual(result, cfs_path.resolve())
+            run_chemsailor.assert_not_called()
+            self.assertTrue(
+                (root / "features" / "reactants.atm_map.sybyl.npy").is_file()
+            )
+            self.assertTrue((root / "features" / "reactants.atfp").is_file())
 
     def test_attachment_labels_are_normalised_in_left_to_right_order(self):
         self.assertEqual(

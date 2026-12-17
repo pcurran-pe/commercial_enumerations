@@ -45,6 +45,7 @@ sys.path.insert(0, str(SCRIPTS))
 import enumerate as enumeration  # noqa: E402
 import select_enumerations as selection  # noqa: E402
 from fragment import arthor  # noqa: E402
+from fragment import features as fragment_features  # noqa: E402
 from fragment.proxy import squared_cosine  # noqa: E402
 from fragment.similarity import FragmentSimilarity  # noqa: E402
 from reference import fragmentation  # noqa: E402
@@ -98,8 +99,12 @@ def validate_preparation(prepared, config_path):
                 "Indexed WuXi reactants have changed; rerun preparation: %s" %
                 reactants_path
             )
-        for filename in metadata.get("feature_paths", {}).values():
-            if not Path(filename).is_file():
+        for name, filename in metadata.get("feature_paths", {}).items():
+            exists = (
+                fragment_features.cfs_exists(filename)
+                if name == "cfs" else Path(filename).is_file()
+            )
+            if not exists:
                 raise ValueError("Indexed WuXi feature file was not found: %s" % filename)
     return metadata
 
