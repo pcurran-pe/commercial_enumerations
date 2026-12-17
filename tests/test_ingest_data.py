@@ -61,6 +61,42 @@ class IngestDataTest(unittest.TestCase):
             self.assertEqual(result, cfs_path)
             build_features.assert_called_once()
 
+    def test_versioned_features_only_uses_existing_provider_outputs(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output_root = (Path(temporary_directory) / "enumerations").resolve()
+            expected = []
+            for provider in ("wuxi", "chemspace", "otava"):
+                provider_root = output_root / provider / "202612"
+                provider_root.mkdir(parents=True)
+                reactants_path = provider_root / "reactants.tsv"
+                reactants_path.write_text("synthon\tfeature_index\n", encoding="utf-8")
+                expected.append((
+                    reactants_path,
+                    provider_root / "features",
+                ))
+
+            def completed(reactants_path, features_dir, **kwargs):
+                del reactants_path, kwargs
+                return features_dir / "reactants.atm_map.cfs"
+
+            with mock.patch.object(
+                ingest_data, "build_features_or_defer", side_effect=completed
+            ) as build_features:
+                result = ingest_data.process_versioned_features(
+                    output_root,
+                    output_version="202612",
+                    skip_remote=True,
+                )
+
+            self.assertEqual(
+                [(call.args[0], call.args[1]) for call in build_features.call_args_list],
+                expected,
+            )
+            self.assertEqual(
+                [provider for provider, _, _ in result],
+                ["wuxi", "chemspace", "otava"],
+            )
+
     def test_discovers_provider_specific_versions(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             raw_root = Path(temporary_directory) / "raw"

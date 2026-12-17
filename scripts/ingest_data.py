@@ -401,6 +401,49 @@ def process_versioned(raw_root, output_root, generate_features=True,
     return tuple(processed)
 
 
+def process_versioned_features(output_root, output_version=None,
+                               gen_cs_command=DEFAULT_GEN_CS_COMMAND,
+                               feature_workers=None,
+                               arthor_dir=arthor.DEFAULT_ARTHOR_DIR,
+                               arthor_jobs=8, skip_remote=False):
+    """Complete features for existing versioned provider outputs."""
+    output_root = Path(output_root).resolve()
+    output_version = processing_version(output_version)
+    completed = []
+    for provider in ("wuxi", "chemspace", "otava"):
+        provider_root = output_root / provider / output_version
+        reactants_path = provider_root / "reactants.tsv"
+        if not provider_root.is_dir():
+            LOG.warning(
+                "Skipping %s features; provider version directory is absent: %s",
+                provider, provider_root,
+            )
+            continue
+        if not reactants_path.is_file():
+            LOG.warning(
+                "Skipping %s features; reactants.tsv is absent: %s",
+                provider, reactants_path,
+            )
+            continue
+        LOG.info(
+            "Completing %s %s features from existing reactant index",
+            provider, output_version,
+        )
+        feature_path = build_features_or_defer(
+            reactants_path,
+            provider_root / "features",
+            command=gen_cs_command,
+            workers=feature_workers,
+            arthor_dir=arthor_dir,
+            arthor_jobs=arthor_jobs,
+            skip_remote=skip_remote,
+        )
+        if feature_path is not None:
+            completed.append((provider, output_version, feature_path.parent))
+            LOG.info("Completed %s features: %s", provider, feature_path.parent)
+    return tuple(completed)
+
+
 def register_otava(input_dir, output_dir, written, registry_dir):
     enum_id, reaction_smarts = otava.read_reaction(input_dir)
     config_path = output_dir / f"{enum_id}_gapars.new"
@@ -596,23 +639,33 @@ def main():
 
     try:
         if args.versioned_layout:
-            if args.features_only or args.wuxi_only or args.chemspace_only:
+            if args.wuxi_only or args.chemspace_only:
                 parser.error(
-                    "--versioned-layout cannot be combined with provider-only or "
-                    "features-only options"
+                    "--versioned-layout cannot be combined with provider-only options"
                 )
-            process_versioned(
-                args.raw_root,
-                args.outdir,
-                generate_features=args.generate_fragment_features,
-                gen_cs_command=gen_cs_command,
-                feature_workers=args.feature_workers,
-                arthor_dir=args.arthor_dir,
-                arthor_jobs=args.arthor_jobs,
-                conversion_workers=args.conversion_workers,
-                skip_remote=args.skip_remote,
-                output_version=args.processing_version,
-            )
+            if args.features_only:
+                process_versioned_features(
+                    args.outdir,
+                    output_version=args.processing_version,
+                    gen_cs_command=gen_cs_command,
+                    feature_workers=args.feature_workers,
+                    arthor_dir=args.arthor_dir,
+                    arthor_jobs=args.arthor_jobs,
+                    skip_remote=args.skip_remote,
+                )
+            else:
+                process_versioned(
+                    args.raw_root,
+                    args.outdir,
+                    generate_features=args.generate_fragment_features,
+                    gen_cs_command=gen_cs_command,
+                    feature_workers=args.feature_workers,
+                    arthor_dir=args.arthor_dir,
+                    arthor_jobs=args.arthor_jobs,
+                    conversion_workers=args.conversion_workers,
+                    skip_remote=args.skip_remote,
+                    output_version=args.processing_version,
+                )
         elif args.features_only:
             provider = "chemspace" if args.chemspace_only else "wuxi"
             build_features_or_defer(

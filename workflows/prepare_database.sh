@@ -2,14 +2,18 @@
 set -euo pipefail
 
 skip_remote=0
+features_only=0
 for argument in "$@"; do
     case "$argument" in
         --skip-remote|--skip_remote)
             skip_remote=1
             ;;
+        --features-only|--features_only)
+            features_only=1
+            ;;
         *)
             echo "Unknown argument: $argument" >&2
-            echo "Usage: $0 [--skip-remote]" >&2
+            echo "Usage: $0 [--skip-remote] [--features-only]" >&2
             exit 2
             ;;
     esac
@@ -84,6 +88,9 @@ if [[ -n "${PROCESSING_VERSION:-}" ]]; then
 fi
 if (( skip_remote )); then
     args+=(--skip-remote)
+fi
+if (( features_only )); then
+    args+=(--features-only)
 fi
 
 exec "$python_bin" "$repo_root/scripts/ingest_data.py" "${args[@]}"
